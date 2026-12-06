@@ -83,25 +83,30 @@ The **Ming-Image Speed Preset** node gives you three clear options.
 
 ## Visual Quality Comparison
 
-All images below come from the same 11-layer character decomposition (`512×512`, `seed=42`, `cfg=2.0`, `12 steps`) on an RTX 3090.
+All images below show the full 2-stage cutout rigging pipeline (`512×512`, `seed=42`, `cfg=2.0`, 4 AI passes + geometric joint splits + lossless PSD export) on an RTX 3090.
 
-### Restacked 11-Layer Composites and 10× Amplified Difference Maps
+The pipeline outputs **24 independent RGBA layers**: Front Hair, Eyes/Brows (R/L), Nose, Mouth, Head Base, Torso, Upper Arms (R/L), Forearms (R/L), Hands (R/L), Pelvis Bridge, Thighs (R/L), Shins (R/L), Feet/Shoes (R/L), Hair Buns, Hair Ribbons (R/L), and Background.
 
-`Exact (Lossless)`, `Balanced Fast (~1.5x)`, and `Turbo Fast (~2x)` show nearly identical edges and colors. Naive 8-step sampling (`35.01 dB`) shows ghosting on the legs, and aggressive 10-pass skipping (`38.75 dB`) alters the occluded waistband.
+### Full 24-Layer Restack and Zoomed Detail Crops
 
-![Restacked composite comparison and 10x diff maps](assets/compare_restacked_grid.png)
+`Exact (Lossless)` finishes the complete 4-pass rig in `168.7 s`. `Turbo Fast (~2x)` finishes the same 24-layer rig in `103.5 s` (`1.63×` faster end-to-end, `-65.2 s` saved) with visually identical outlines, face features, hands, knees, and feet.
 
-### Sensitive Individual Layers
+![Full 24-layer restack comparison with zoomed crops](assets/rig_exact_vs_turbo_sidebyside.png)
 
-The strip below isolates five difficult layers (`Eyes/Brows`, `Topwear`, `Bottomwear`, `Legs/Shoes`, and `Back Hair`). `Balanced Fast (~1.5x)` and `Turbo Fast (~2x)` keep sharp outlines and clean alpha separation.
+### Articulated Joint Splits (Hands, Elbows, Pelvis, Knees, Ankles, Ribbons)
 
-![Sensitive per-layer comparison](assets/compare_layer_strips.png)
+Every limb splits at its anatomical joint with a circular cap overlap so bones rotate without gaps:
+- **Arms:** AI wrist split (`Hand_R/L`) and circular elbow-cap split (`UpperArm_R/L`, `Forearm_R/L`).
+- **Legs:** Rounded `Pelvis_Bridge`, circular knee-cap split (`Thigh_R/L`, `Shin_R/L`), and ankle-pinch split (`Foot_Shoe_R/L`).
+- **Hair:** Separated `Hair_Bun` and `Hair_Ribbon_R/L`.
 
-### Full 12-Layer Sheets: Exact (`~68.5 s`) vs Turbo Fast (`32.19 s`)
+![Articulated joint splits zoomed comparison](assets/rig_joints_breakdown.png)
 
-| `Exact (Lossless)` — `~68.5 s` Sampling | `Turbo Fast (~2x)` — `32.19 s` Sampling (`45.82 dB`) |
+### Complete 24-Layer Cutout Rig Sheets: Exact (`168.7 s`) vs Turbo Fast (`103.5 s`)
+
+| `Exact (Lossless)` — Full 24-Layer Rig (`168.7 s`) | `Turbo Fast (~2x)` — Full 24-Layer Rig (`103.5 s`) |
 | :---: | :---: |
-| ![Exact Lossless 12-Layer Sheet](assets/sheet_00_lossless_exact.png) | ![Turbo Fast 12-Layer Sheet](assets/sheet_05_sweetspot_11pass.png) |
+| ![Exact Lossless 24-Layer Cutout Rig](assets/full_rig_24layers_exact.png) | ![Turbo Fast 24-Layer Cutout Rig](assets/full_rig_24layers_turbo.png) |
 
 ---
 
@@ -120,7 +125,7 @@ flowchart LR
     F --> I["Last-Layer Dead-Token Prune + VAE Decode"]
     G --> I
     H --> I
-    I --> J["12 Transparent RGBA PNGs + Lossless PSD"]
+    I --> J["24 Articulated RGBA Layers + Lossless PSD"]
 ```
 
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full implementation details.

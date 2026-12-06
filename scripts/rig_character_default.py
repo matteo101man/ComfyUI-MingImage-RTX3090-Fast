@@ -318,6 +318,79 @@ def split_arm_at_elbow(arm_no_hand_im: Image.Image, hand_im: Image.Image, side: 
     return Image.fromarray(upper, "RGBA"), Image.fromarray(forearm, "RGBA")
 
 
+def split_leg_at_knee(pant_im: Image.Image) -> tuple[Image.Image, Image.Image]:
+    """Split a pant leg into Thigh + Shin with a smooth circular knee-cap overlap (Analipsi standard)."""
+    W, H = pant_im.size
+    arr = np.array(pant_im.convert("RGBA"))
+    mask = arr[..., 3] > 20
+    if not mask.any():
+        blank = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        return blank, blank
+    ys, xs = np.where(mask)
+    x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    ky = y0 + 0.54 * (y1 - y0)
+    band = mask[max(0, int(ky) - 8) : min(H, int(ky) + 9), :]
+    bxs = np.where(band.any(axis=0))[0]
+    if len(bxs):
+        kx = float(bxs.mean())
+        kr = max(16.0, float(bxs.max() - bxs.min()) * 0.46)
+    else:
+        kx = 0.5 * (x0 + x1)
+        kr = max(16.0, (x1 - x0) * 0.42)
+
+    yy, xx = np.indices((H, W), dtype=np.float32)
+    cap = np.hypot(xx - kx, yy - ky) <= kr
+    thigh = arr.copy()
+    thigh[~((yy <= ky) | cap)] = 0
+    shin = arr.copy()
+    shin[~((yy >= ky) | cap)] = 0
+    return Image.fromarray(thigh, "RGBA"), Image.fromarray(shin, "RGBA")
+
+
+def split_foot_at_ankle(lowerleg_im: Image.Image) -> tuple[Image.Image, Image.Image]:
+    """Split a lower-leg+shoe layer into upper Calf/Ankle + Foot/Shoe at the narrowest ankle pinch."""
+    W, H = lowerleg_im.size
+    arr = np.array(lowerleg_im.convert("RGBA"))
+    mask = arr[..., 3] > 20
+    if not mask.any():
+        blank = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        return blank, blank
+    ys, xs = np.where(mask)
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    leg_h = max(1, y1 - y0)
+
+    # Search the ankle band (42%..78% down from top of lower-leg layer) for narrowest row width
+    s0 = y0 + int(0.42 * leg_h)
+    s1 = max(s0 + 2, y0 + int(0.78 * leg_h))
+    best_y = y0 + int(0.66 * leg_h)
+    best_w = 1e9
+    for y in range(s0, min(H, s1)):
+        row_xs = np.where(mask[y])[0]
+        if len(row_xs) >= 3:
+            rw = float(row_xs.max() - row_xs.min() + 1)
+            if rw <= best_w:
+                best_w = rw
+                best_y = y
+
+    ay = float(best_y)
+    band = mask[max(0, best_y - 4) : min(H, best_y + 5), :]
+    bxs = np.where(band.any(axis=0))[0]
+    if len(bxs):
+        ax = float(bxs.mean())
+        ar = max(8.0, float(bxs.max() - bxs.min()) * 0.52)
+    else:
+        ax = float(xs.mean())
+        ar = max(8.0, leg_h * 0.12)
+
+    yy, xx = np.indices((H, W), dtype=np.float32)
+    cap = np.hypot(xx - ax, yy - ay) <= ar
+    calf = arr.copy()
+    calf[~((yy <= ay) | cap)] = 0
+    foot = arr.copy()
+    foot[~((yy >= ay) | cap)] = 0
+    return Image.fromarray(calf, "RGBA"), Image.fromarray(foot, "RGBA")
+
+
 def build_pelvis_bridge(bottomwear_im: Image.Image) -> Image.Image:
     """Extract rounded Pelvis / Hip Bridge layer from the unified Bottomwear layer."""
     W, H = bottomwear_im.size
@@ -327,30 +400,81 @@ def build_pelvis_bridge(bottomwear_im: Image.Image) -> Image.Image:
         return Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ys, xs = np.where(mask)
     y_top, y_bot = int(ys.min()), int(ys.max())
+    pant_h = max(1, y_bot - y_top)
     x_cx = int(round(xs.mean()))
 
-    y_crotch = y_top + int(0.32 * (y_bot - y_top))
-    for y in range(y_top + 15, max(y_top + 16, y_bot - 15)):
-        left_ok = mask[y, max(0, x_cx - 45):max(0, x_cx - 8)].any()
-        right_ok = mask[y, min(W, x_cx + 8):min(W, x_cx + 45)].any()
+    # Start crotch search well below the waistband (28%..72% of pant height)
+    y_crotch = y_top + int(0.42 * pant_h)
+    search_lo = y_top + int(0.28 * pant_h)
+    search_hi = max(search_lo + 2, y_bot - int(0.18 * pant_h))
+    for y in range(search_lo, min(H, search_hi)):
+        left_ok = mask[y, max(0, x_cx - 48):max(0, x_cx - 6)].sum() >= 6
+        right_ok = mask[y, min(W, x_cx + 6):min(W, x_cx + 48)].sum() >= 6
         center_gap = not mask[y, max(0, x_cx - 2):min(W, x_cx + 3)].any()
         if left_ok and right_ok and center_gap:
             y_crotch = y
             break
 
-    band = mask[max(y_top, y_crotch - 10):min(H, y_crotch + 2)]
+    band = mask[max(y_top, y_crotch - 14):min(H, y_crotch + 4)]
     hip_xs = np.where(band.any(axis=0))[0]
-    hip_half_w = max(25.0, ((hip_xs.max() - hip_xs.min()) if len(hip_xs) else 80) * 0.48)
+    hip_half_w = max(28.0, ((hip_xs.max() - hip_xs.min()) if len(hip_xs) else 80) * 0.50)
     y_pelvis_center = y_top + 0.55 * (y_crotch - y_top)
-    ry = max(18.0, (y_crotch - y_pelvis_center) + 14.0)
+    ry = max(22.0, (y_crotch - y_pelvis_center) + 14.0)
 
-    yy, xx = np.indices((H, W))
+    yy, xx = np.indices((H, W), dtype=np.float32)
     ellipse = (((xx - x_cx) / hip_half_w) ** 2 + ((yy - y_pelvis_center) / ry) ** 2) <= 1.0
     pelvis_region = (yy <= y_pelvis_center) | ellipse
 
     pelvis = arr.copy()
     pelvis[~pelvis_region] = 0
     return Image.fromarray(pelvis, "RGBA")
+
+
+def ensure_split_pant_legs(
+    bottomwear_im: Image.Image,
+    pant_r: Image.Image,
+    pant_l: Image.Image,
+) -> tuple[Image.Image, Image.Image]:
+    """Ensure left and right pant legs are both populated and cleanly separated at the crotch seam."""
+    cnt_r = opaque_count(pant_r, thresh=20)
+    cnt_l = opaque_count(pant_l, thresh=20)
+    hi = max(cnt_r, cnt_l)
+    lo = min(cnt_r, cnt_l)
+    # If AI produced two balanced, distinct pant legs, verify they are ordered viewer-left (_R) / viewer-right (_L)
+    if hi >= 100 and lo >= int(0.25 * hi):
+        cx_r = layer_pivot(pant_r)[0]
+        cx_l = layer_pivot(pant_l)[0]
+        return (pant_r, pant_l) if cx_r <= cx_l else (pant_l, pant_r)
+
+    # Fallback: split the crisp Stage-1 bottomwear cleanly along the lowest-density crotch column
+    src_im = bottomwear_im if opaque_count(bottomwear_im, thresh=20) >= 100 else (pant_r if cnt_r >= cnt_l else pant_l)
+    W, H = src_im.size
+    arr = np.array(src_im.convert("RGBA"))
+    mask = arr[..., 3] > 20
+    if not mask.any():
+        blank = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        return blank, blank
+
+    ys, xs = np.where(mask)
+    x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    mid_x = 0.5 * (x0 + x1)
+    y_lo = y0 + int(0.32 * (y1 - y0))
+    x_lo = max(x0 + 4, int(mid_x - max(18, 0.22 * (x1 - x0))))
+    x_hi = min(x1 - 4, int(mid_x + max(18, 0.22 * (x1 - x0))))
+    if x_hi > x_lo:
+        col_sum = mask[y_lo:y1, x_lo:x_hi].sum(axis=0)
+        split_x = float(x_lo + int(np.argmin(col_sum)))
+    else:
+        split_x = float(mid_x)
+
+    yy, xx = np.indices((H, W), dtype=np.float32)
+    # Keep a tiny 2px overlap at the hip top only so pelvis+thighs never show a seam gap
+    hip_top_y = y0 + 0.30 * (y1 - y0)
+    r_arr = arr.copy()
+    r_arr[(xx > split_x + 1.0) & ~((yy < hip_top_y) & (xx <= split_x + 4.0))] = 0
+    l_arr = arr.copy()
+    l_arr[(xx < split_x - 1.0) & ~((yy < hip_top_y) & (xx >= split_x - 4.0))] = 0
+    return Image.fromarray(r_arr, "RGBA"), Image.fromarray(l_arr, "RGBA")
 
 
 def parse_n_layers(prompt_text: str, default: int = 11) -> int:
@@ -436,24 +560,57 @@ def build_standard_cutout_layers(
         add_if_nonempty("Forearm_L", fore_L)
         add_if_nonempty("UpperArm_L", upper_L)
 
+    thigh_R = shin_R = thigh_L = shin_L = None
+    pelvis_im = None
     bottom_im = get_s1(7)
     if opaque_count(bottom_im) >= 100:
         pants_in_name = f"rig_sub_pants_{stem}.png"
         composite_on_white(bottom_im, COMFY_ROOT / "input" / pants_in_name)
         p_files = run_comfy_decompose(pants_in_name, STAGE2_PANTS_PROMPT, 3, W, H, f"{stem}_s2_pants", seed=seed)
-        pant_R = Image.open(p_files[1]).convert("RGBA")
-        pant_L = Image.open(p_files[2]).convert("RGBA")
+        pant_R_raw = Image.open(p_files[1]).convert("RGBA")
+        pant_L_raw = Image.open(p_files[2]).convert("RGBA")
+        pant_R, pant_L = ensure_split_pant_legs(bottom_im, pant_R_raw, pant_L_raw)
+        thigh_R, shin_R = split_leg_at_knee(pant_R)
+        thigh_L, shin_L = split_leg_at_knee(pant_L)
         pelvis_im = build_pelvis_bridge(bottom_im)
-        add_if_nonempty("Pant_Leg_R", pant_R)
-        add_if_nonempty("Pant_Leg_L", pant_L)
-        add_if_nonempty("Pelvis_Bridge", pelvis_im)
 
     legs_im = get_s1(8)
+    calf_R = foot_R = calf_L = foot_L = None
     ok_leg_lr, leg_mid = has_disconnected_lr_pair(legs_im, min_area=50)
     if ok_leg_lr:
         lR, lL = split_lr_img(legs_im, leg_mid)
-        add_if_nonempty("LowerLeg_Shoe_R", lR)
-        add_if_nonempty("LowerLeg_Shoe_L", lL)
+        calf_R, foot_R = split_foot_at_ankle(lR)
+        calf_L, foot_L = split_foot_at_ankle(lL)
+        # Merge exposed lower calf/cuff cleanly underneath each knee-to-ankle Shin so knee->ankle is continuous
+        if shin_R is not None:
+            merged_R = calf_R.copy()
+            merged_R.alpha_composite(shin_R)
+            shin_R = merged_R
+            calf_R = None
+        if shin_L is not None:
+            merged_L = calf_L.copy()
+            merged_L.alpha_composite(shin_L)
+            shin_L = merged_L
+            calf_L = None
+
+    if pelvis_im is not None:
+        add_if_nonempty("Pelvis_Bridge", pelvis_im)
+    if thigh_R is not None:
+        add_if_nonempty("Thigh_R", thigh_R)
+    if shin_R is not None:
+        add_if_nonempty("Shin_R", shin_R)
+    if thigh_L is not None:
+        add_if_nonempty("Thigh_L", thigh_L)
+    if shin_L is not None:
+        add_if_nonempty("Shin_L", shin_L)
+
+    if ok_leg_lr:
+        if calf_R is not None:
+            add_if_nonempty("LowerLeg_Calf_R", calf_R)
+        add_if_nonempty("Foot_Shoe_R", foot_R)
+        if calf_L is not None:
+            add_if_nonempty("LowerLeg_Calf_L", calf_L)
+        add_if_nonempty("Foot_Shoe_L", foot_L)
     else:
         add_if_nonempty("Legs_and_Footwear", legs_im)
 
@@ -798,10 +955,22 @@ def live2d_bone_spec(layer_labels: list[str], pivots: dict[str, tuple[float, flo
         "Forearm_L": "UpperArm_L",
         "Hand_L": "Forearm_L",
         "Pelvis_Bridge": None,
+        "Thigh_R": "Pelvis_Bridge",
+        "Shin_R": "Thigh_R",
+        "Foot_Shoe_R": "Shin_R",
+        "Thigh_L": "Pelvis_Bridge",
+        "Shin_L": "Thigh_L",
+        "Foot_Shoe_L": "Shin_L",
         "Pant_Leg_R": "Pelvis_Bridge",
         "Pant_Leg_L": "Pelvis_Bridge",
         "LowerLeg_Shoe_R": "Pant_Leg_R",
         "LowerLeg_Shoe_L": "Pant_Leg_L",
+        "Hair_Bun_R": "Head_Base",
+        "Hair_Bun_L": "Head_Base",
+        "Hair_Bun": "Head_Base",
+        "Hair_Ribbon_R": "Head_Base",
+        "Hair_Ribbon_L": "Head_Base",
+        "Hair_Ribbon": "Head_Base",
         "Stocking_Leg_R": "Pelvis_Bridge",
         "Stocking_Leg_L": "Pelvis_Bridge",
         "Back_Hair": "Head_Base",
@@ -852,7 +1021,7 @@ def make_preview_sheet(restack: Image.Image, layers: list[tuple[str, Image.Image
         tw, th = im.size
         scale = min(tile / tw, tile / th)
         nw, nh = max(1, int(round(tw * scale))), max(1, int(round(th * scale)))
-        im_s = im.resize((nw, nh), Image.LANCZOS)
+        im_s = im.convert("RGBA").resize((nw, nh), Image.LANCZOS)
         chk = checker(tile, tile)
         ox, oy = (tile - nw) // 2, (tile - nh) // 2
         chk.paste(im_s, (ox, oy), im_s)

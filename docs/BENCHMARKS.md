@@ -66,7 +66,22 @@ Test workflow: Stage 1 character decomposition (`512×512`, 11 layers, `cfg=2.0`
 
 ---
 
-## 3. Production Node End-to-End Verification
+## 3. Full 24-Layer Articulated Cutout Rig (End-to-End 4-Pass Pipeline)
+
+Test command: `rig_character_default.py user_ref_tpose_buns.png --size 512 --split-backhair-ribbons` (includes temporary ComfyUI startup, cold weight load, Stage 1 + 3 Stage 2 passes, joint splits for hands/elbows/knees/ankles/ribbons, and verified 24-layer PSD export).
+
+| Stage | `Exact (Lossless)` | `Turbo Fast (~2x)` | Speedup |
+| :--- | :---: | :---: | :---: |
+| Stage 1 (11 layers, incl. cold load) | `98.3 s` | `61.3 s` | `1.60×` |
+| Stage 2 Arms (4 layers → Hands/Forearms/UpperArms) | `26.8 s` | `17.2 s` | `1.56×` |
+| Stage 2 Pants (3 layers → Pelvis/Thighs/Shins) | `21.8 s` | `12.6 s` | `1.73×` |
+| Stage 2 Back Hair (3 layers → Buns/Ribbons) | `21.8 s` | `12.4 s` | `1.76×` |
+| **Total 4-Pass 24-Layer Rig** | **`168.7 s`** | **`103.5 s`** | **`1.63×` (`-65.2 s`)** |
+| **24-Layer Restack PSNR vs Exact** | `inf dB` | **`39.94 dB`** | Visually identical |
+
+---
+
+## 4. Production Node End-to-End Verification
 
 Running `benchmarks/verify_speed_node.py` directly through `MingImageSpeedPreset().apply(model, "Turbo Fast (~2x)")` produced:
 
@@ -78,7 +93,7 @@ NODE VERIFY [Turbo Fast (~2x)]: DiT_sample=32.189s Peak=18.02GB Free=3.876GB
 
 ---
 
-## 4. Reproduction Steps
+## 5. Reproduction Steps
 
 1. Install the patch and custom node into your ComfyUI directory.
 2. Place a test image inside `ComfyUI/input/`.
