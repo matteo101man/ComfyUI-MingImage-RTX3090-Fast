@@ -1,4 +1,4 @@
-# Architecture Guide (ASD-STE100)
+# Architecture Guide
 
 This document explains how each optimization works, why it stays exact or near-exact, and why it stays safe on an RTX 3090.
 

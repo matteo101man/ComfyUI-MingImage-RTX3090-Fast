@@ -5,7 +5,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Formal Proofs: Lean 4.10.0](https://img.shields.io/badge/Lean_4.10.0-34_Theorems_Verified-brightgreen.svg)](formal/MingImageRTX3090Proofs.lean)
 [![Precision: Pure BF16 SDPA](https://img.shields.io/badge/Attention-Pure_BF16_SDPA-orange.svg)](#psu-safety-and-hardware-limits)
-[![Style: ASD-STE100](https://img.shields.io/badge/Docs-ASD--STE100-informational.svg)](#overview)
 
 ---
 
@@ -256,8 +255,8 @@ Expected result: exit code `0`, 0 errors, 0 warnings, 0 `sorry`, 0 custom axioms
 | [scripts/rig_character_default.py](scripts/rig_character_default.py) | 2-stage cutout rigging CLI with `--speed exact\|balanced\|turbo` |
 | [scripts/layers_to_psd.py](scripts/layers_to_psd.py) | Lossless-verified multi-layer PSD exporter |
 | [benchmarks/](benchmarks/) | Reproducible benchmark scripts and verified JSON logs |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Detailed ASD-STE100 technical design guide |
-| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Complete ASD-STE100 benchmark tables and test steps |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Technical design guide |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Complete benchmark tables and test steps |
 
 ---
 

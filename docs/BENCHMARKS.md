@@ -1,4 +1,4 @@
-# Benchmarks and Verification (ASD-STE100)
+# Benchmarks and Verification
 
 All measurements ran on a single NVIDIA RTX 3090 (24 GB VRAM, stock 350 W power limit, Windows, `cudaMallocAsync`, PyTorch + cuDNN BF16 SDPA).
 
