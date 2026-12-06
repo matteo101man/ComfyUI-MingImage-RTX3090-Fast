@@ -1,0 +1,41 @@
+{
+  "tag": "01_bf16_fastercache",
+  "te_s": 2.408,
+  "vae_enc_s": 0.288,
+  "dit_s": 63.776,
+  "vae_dec_s": 0.514,
+  "total_s": 67.053,
+  "peak_alloc_gb": 17.522,
+  "free_gb": 4.334,
+  "fc_state": {
+    "step": 12,
+    "skipped_fc": 4,
+    "skipped_cfg1": 1
+  },
+  "fb_stats": null,
+  "fidelity": {
+    "psnr_db": 53.13,
+    "ssim": 0.999976,
+    "mae_f32": 0.000928,
+    "max_abs_f32": 0.32812,
+    "u8_exact_pct": 81.06,
+    "u8_within1_pct": 98.13,
+    "u8_within3_pct": 99.89,
+    "u8_max_diff": 84,
+    "per_layer_psnr": {
+      "00_Composite": 54.67,
+      "01_Front_Hair": 55.95,
+      "02_Eyes_Brows": 52.46,
+      "03_Nose": 52.77,
+      "04_Mouth": 51.25,
+      "05_Head_Base": 53.2,
+      "06_Topwear": 55.2,
+      "07_Arms_Hands": 55.14,
+      "08_Bottomwear": 51.58,
+      "09_Legs_Shoes": 50.09,
+      "10_Back_Hair": 53.94,
+      "11_Background": 56.32
+    },
+    "latent_max_abs_diff": 0.09506
+  }
+}

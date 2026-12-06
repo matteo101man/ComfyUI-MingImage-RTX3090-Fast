@@ -1,0 +1,37 @@
+{
+  "tag": "02_bf16_8step",
+  "te_s": 2.018,
+  "vae_enc_s": 0.205,
+  "dit_s": 61.907,
+  "vae_dec_s": 0.536,
+  "total_s": 64.677,
+  "peak_alloc_gb": 17.422,
+  "free_gb": 4.669,
+  "fc_state": null,
+  "fb_stats": null,
+  "fidelity": {
+    "psnr_db": 35.01,
+    "ssim": 0.99848,
+    "mae_f32": 0.002252,
+    "max_abs_f32": 0.99805,
+    "u8_exact_pct": 67.56,
+    "u8_within1_pct": 95.89,
+    "u8_within3_pct": 99.54,
+    "u8_max_diff": 255,
+    "per_layer_psnr": {
+      "00_Composite": 51.5,
+      "01_Front_Hair": 52.88,
+      "02_Eyes_Brows": 50.0,
+      "03_Nose": 50.33,
+      "04_Mouth": 46.8,
+      "05_Head_Base": 49.73,
+      "06_Topwear": 51.86,
+      "07_Arms_Hands": 50.86,
+      "08_Bottomwear": 37.79,
+      "09_Legs_Shoes": 24.52,
+      "10_Back_Hair": 50.65,
+      "11_Background": 55.57
+    },
+    "latent_max_abs_diff": 0.24274
+  }
+}

@@ -1,0 +1,200 @@
+{
+  "tag": "04_bf16_turbo_10pass",
+  "te_s": 2.416,
+  "vae_enc_s": 0.257,
+  "dit_load_s": 14.795,
+  "dit_s": 30.755,
+  "dit_total_s": 45.55,
+  "step_times_s": [
+    6.167,
+    2.925,
+    0.329,
+    5.618,
+    0.328,
+    2.93,
+    0.327,
+    5.62,
+    0.329,
+    2.895,
+    0.328,
+    2.955
+  ],
+  "vae_dec_s": 0.573,
+  "total_s": 48.808,
+  "peak_alloc_gb": 18.205,
+  "free_gb": 3.581,
+  "fc_state": {
+    "step": 12,
+    "skipped_fc": 6,
+    "skipped_cfg1": 3
+  },
+  "fb_stats": {
+    "thresh": 0.16,
+    "start_step": 2,
+    "end_step": 10,
+    "total_calls": 15,
+    "cache_hits": 5,
+    "step_diffs": [
+      {
+        "cond_key": [
+          1
+        ],
+        "call_idx": 0,
+        "t_val": 1.0,
+        "rel_l1": null,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 0,
+        "t_val": 1.0,
+        "rel_l1": null,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 1,
+        "t_val": 0.9538,
+        "rel_l1": 0.16196,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 2,
+        "t_val": 0.9038,
+        "rel_l1": 0.10937,
+        "hit": true
+      },
+      {
+        "cond_key": [
+          1
+        ],
+        "call_idx": 1,
+        "t_val": 0.8492,
+        "rel_l1": 0.32391,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 3,
+        "t_val": 0.8492,
+        "rel_l1": 0.19308,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 4,
+        "t_val": 0.7897,
+        "rel_l1": 0.09101,
+        "hit": true
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 5,
+        "t_val": 0.7245,
+        "rel_l1": 0.17434,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 6,
+        "t_val": 0.6525,
+        "rel_l1": 0.09163,
+        "hit": true
+      },
+      {
+        "cond_key": [
+          1
+        ],
+        "call_idx": 2,
+        "t_val": 0.5729,
+        "rel_l1": 0.34868,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 7,
+        "t_val": 0.5729,
+        "rel_l1": 0.17903,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 8,
+        "t_val": 0.4843,
+        "rel_l1": 0.092,
+        "hit": true
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 9,
+        "t_val": 0.3849,
+        "rel_l1": 0.187,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 10,
+        "t_val": 0.2731,
+        "rel_l1": 0.11043,
+        "hit": true
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 11,
+        "t_val": 0.1459,
+        "rel_l1": 0.26316,
+        "hit": false
+      }
+    ]
+  },
+  "fidelity": {
+    "psnr_db": 38.75,
+    "ssim": 0.999358,
+    "mae_f32": 0.001507,
+    "max_abs_f32": 0.99219,
+    "u8_exact_pct": 75.81,
+    "u8_within1_pct": 97.35,
+    "u8_within3_pct": 99.57,
+    "u8_max_diff": 254,
+    "per_layer_psnr": {
+      "00_Composite": 54.57,
+      "01_Front_Hair": 54.29,
+      "02_Eyes_Brows": 50.12,
+      "03_Nose": 52.17,
+      "04_Mouth": 48.93,
+      "05_Head_Base": 49.76,
+      "06_Topwear": 52.85,
+      "07_Arms_Hands": 53.45,
+      "08_Bottomwear": 28.43,
+      "09_Legs_Shoes": 40.48,
+      "10_Back_Hair": 47.87,
+      "11_Background": 55.55
+    },
+    "latent_max_abs_diff": 0.30777
+  }
+}

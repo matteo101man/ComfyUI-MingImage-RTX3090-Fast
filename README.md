@@ -1,0 +1,266 @@
+# ComfyUI-MingImage-RTX3090-Fast
+
+**Fast, verified, PSU-safe inference for Ming-Image-0.2-Design-Layer on a 24 GB RTX 3090.**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Formal Proofs: Lean 4.10.0](https://img.shields.io/badge/Lean_4.10.0-34_Theorems_Verified-brightgreen.svg)](formal/MingImageRTX3090Proofs.lean)
+[![Precision: Pure BF16 SDPA](https://img.shields.io/badge/Attention-Pure_BF16_SDPA-orange.svg)](#psu-safety-and-hardware-limits)
+[![Style: ASD-STE100](https://img.shields.io/badge/Docs-ASD--STE100-informational.svg)](#overview)
+
+---
+
+## Contents
+
+1. [Overview](#overview)
+2. [Comparison with Upstream Ming-Image and Stock ComfyUI](#comparison-with-upstream-ming-image-and-stock-comfyui)
+3. [Speed Presets](#speed-presets)
+4. [Visual Quality Comparison](#visual-quality-comparison)
+5. [System Architecture](#system-architecture)
+6. [Requirements](#requirements)
+7. [Installation](#installation)
+8. [Usage](#usage)
+9. [PSU Safety and Hardware Limits](#psu-safety-and-hardware-limits)
+10. [Formal Verification in Lean 4](#formal-verification-in-lean-4)
+11. [Repository Contents](#repository-contents)
+
+---
+
+## Overview
+
+This repository accelerates **Ming-Image-0.2-Design-Layer** inside **ComfyUI** on a single 24 GB consumer GPU (NVIDIA RTX 3090).
+
+The upstream [inclusionAI/Ming-Image](https://github.com/inclusionAI/Ming-Image) repository targets a datacenter GPU with 80 GB of VRAM. This setup runs on 24 GB of VRAM with more than 5 GB of free memory headroom.
+
+This project gives you two layers of acceleration:
+
+1. **Permanent lossless core optimizations:** These changes reduce peak VRAM by up to `2.92 GB` and reduce runtime with zero pixel change (`PSNR = inf`, `SSIM = 1.0`).
+2. **Optional pure-BF16 speed presets:** A ComfyUI node adds **Balanced Fast (~1.5x)** and **Turbo Fast (~2x)** modes without INT8 attention kernels.
+
+All mathematical equivalences for the lossless changes have machine-checked proofs in **Lean 4.10.0** (34 theorems, 0 `sorry`, 0 custom axioms).
+
+---
+
+## Comparison with Upstream Ming-Image and Stock ComfyUI
+
+The table below compares the official online repository, stock ComfyUI with quantized weights, and this repository.
+
+| Metric | Upstream [inclusionAI/Ming-Image](https://github.com/inclusionAI/Ming-Image) | Stock [Comfy-Org/ComfyUI](https://github.com/Comfy-Org/ComfyUI) (`5f0c464`) | This Repo: `Exact (Lossless)` | This Repo: `Balanced Fast (~1.5x)` | This Repo: `Turbo Fast (~2x)` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Target GPU VRAM** | `80 GB` (datacenter) | `24 GB` (RTX 3090) | `24 GB` (RTX 3090) | `24 GB` (RTX 3090) | `24 GB` (RTX 3090) |
+| **Peak VRAM (Stage 2 TE, 512)** | `> 24 GB` (OOM on 3090) | `19.705 GB` (`2.19 GB` free) | **`17.050 GB` (`5.02 GB` free)** | `18.02 GB` (`3.9+ GB` free) | `18.02 GB` (`3.88 GB` free) |
+| **Peak VRAM (Stage 2 TE, 768)** | `> 24 GB` (OOM on 3090) | `19.705 GB` (`2.63 GB` free) | **`16.782 GB` (`5.26 GB` free)** | — | — |
+| **DiT Sampling Time (512, 11L, 12s)** | N/A on 24 GB GPU | `~74.2 s` | `~68.5 s` | **`44.55 s`** | **`32.19 s`** |
+| **Sampling Speedup vs Exact** | — | `0.92×` | `1.00×` (exact baseline) | **`1.54×`** | **`2.13×`** |
+| **Full 2-Stage Pipeline (512)** | N/A on 24 GB GPU | `104.661 s` | **`98.972 s`** (`-5.69 s`) | — | — |
+| **Stage 1 DiT Time (768, 4s)** | N/A on 24 GB GPU | `111.725 s` | **`104.195 s`** (`-22.6 s` / 12s) | — | — |
+| **Output Fidelity vs Baseline** | Reference BF16 | Reference Quantized | **`PSNR = inf` (`0.0` diff)** | **`49.15 dB` / `0.99994` SSIM** | **`45.82 dB` / `0.99987` SSIM** |
+| **Attention Backend** | `flash_attention_2` | BF16 cuDNN SDPA | BF16 cuDNN SDPA | BF16 cuDNN SDPA | BF16 cuDNN SDPA |
+| **Formal Proofs** | None | None | **34 Lean 4 theorems** | Pure BF16 hooks | Pure BF16 hooks |
+| **Cutout Rigging + PSD Export** | Manual | Manual | Built-in (`--speed exact`) | Built-in (`--speed balanced`) | Built-in (`--speed turbo`) |
+
+### Why This Setup Performs Better
+
+1. **Chunked FP32 MoE Dequantization:** The stock text encoder dequantizes all 256 MoE experts at once (`3,072 MiB`). This patch processes 32 experts per chunk (`384 MiB`) and saves `2.65–2.92 GB` of peak VRAM with zero numeric error.
+2. **Zero-VRAM Fused FFN (`w13`):** This patch merges `w1` and `w3` at load time across all 34 FFN blocks. It cuts activation rotations in half (`54 -> 27` per forward pass) with zero extra VRAM.
+3. **Exact Cross-Step and CFG Caching:** This patch caches static `context_refiner` outputs (`24 -> 2` runs) and deduplicates `noise_refiner` across CFG (`24 -> 12` runs). Every cache hit uses an exact `torch.equal` check.
+4. **Exact Dead-Token Pruning on the Last Layer:** Layer 29 and `final_layer` compute queries only for target layer tokens while keeping full keys and values. This change skips `14.5%` of tokens in Stage 1 and `28.9%` in Stage 2.
+5. **Pure-BF16 FBCache + FasterCache Presets:** Optional speed presets skip redundant unconditional CFG passes and reuse stable middle-step transformer residuals. Cached steps drop from `5.63 s` to `0.33 s` (`17×` faster per step).
+
+---
+
+## Speed Presets
+
+The **Ming-Image Speed Preset** node gives you three clear options.
+
+| Preset Name (ComfyUI UI) | CLI Flag | DiT Passes (12 Steps) | Sampling Time (512, 11L) | PSNR / SSIM vs Exact | Recommended Use |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`Exact (Lossless)`** | `--speed exact` | `24` full | `~68.5 s` | `inf dB` / `1.000000` | Final bit-exact output |
+| **`Balanced Fast (~1.5x)`** | `--speed balanced` | `15` full + `4` cached | `44.55 s` | `49.15 dB` / `0.999942` | Production assets with occluded parts |
+| **`Turbo Fast (~2x)`** | `--speed turbo` | `11` full + `4` cached | `32.19 s` | `45.82 dB` / `0.999874` | Fast iteration and daily 2D rigging |
+
+> **NOTE:** All three presets run in pure BF16 with cuDNN SDPA. None of the presets use INT8 attention.
+
+---
+
+## Visual Quality Comparison
+
+All images below come from the same 11-layer character decomposition (`512×512`, `seed=42`, `cfg=2.0`, `12 steps`) on an RTX 3090.
+
+### Restacked 11-Layer Composites and 10× Amplified Difference Maps
+
+`Exact (Lossless)`, `Balanced Fast (~1.5x)`, and `Turbo Fast (~2x)` show nearly identical edges and colors. Naive 8-step sampling (`35.01 dB`) shows ghosting on the legs, and aggressive 10-pass skipping (`38.75 dB`) alters the occluded waistband.
+
+![Restacked composite comparison and 10x diff maps](assets/compare_restacked_grid.png)
+
+### Sensitive Individual Layers
+
+The strip below isolates five difficult layers (`Eyes/Brows`, `Topwear`, `Bottomwear`, `Legs/Shoes`, and `Back Hair`). `Balanced Fast (~1.5x)` and `Turbo Fast (~2x)` keep sharp outlines and clean alpha separation.
+
+![Sensitive per-layer comparison](assets/compare_layer_strips.png)
+
+### Full 12-Layer Sheets: Exact (`~68.5 s`) vs Turbo Fast (`32.19 s`)
+
+| `Exact (Lossless)` — `~68.5 s` Sampling | `Turbo Fast (~2x)` — `32.19 s` Sampling (`45.82 dB`) |
+| :---: | :---: |
+| ![Exact Lossless 12-Layer Sheet](assets/sheet_00_lossless_exact.png) | ![Turbo Fast 12-Layer Sheet](assets/sheet_05_sweetspot_11pass.png) |
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    A["Input Image + Prompt"] --> B["Ling-Mini-2.0 Text Encoder<br/>32-Expert Chunked FP32 MoE<br/>(-2.65 to -2.92 GB VRAM)"]
+    A --> C["Ming VAE Encoder (BF16)"]
+    B --> D["NextDiT (w13 Fused FFN + Exact Caches)"]
+    C --> D
+    D --> E{"Ming-Image Speed Preset"}
+    E -->|"Exact (Lossless)"| F["24 Full BF16 Passes<br/>PSNR = inf"]
+    E -->|"Balanced Fast (~1.5x)"| G["15 Full + 4 Cached (0.33s)<br/>PSNR = 49.15 dB"]
+    E -->|"Turbo Fast (~2x)"| H["11 Full + 4 Cached (0.33s)<br/>PSNR = 45.82 dB"]
+    F --> I["Last-Layer Dead-Token Prune + VAE Decode"]
+    G --> I
+    H --> I
+    I --> J["12 Transparent RGBA PNGs + Lossless PSD"]
+```
+
+Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full implementation details.
+
+---
+
+## Requirements
+
+- **GPU:** NVIDIA CUDA GPU with 24 GB of VRAM (tested on RTX 3090, `sm_86`).
+- **Base Software:** [Comfy-Org/ComfyUI](https://github.com/Comfy-Org/ComfyUI) (patch tested on commit `5f0c464`), Python 3.12, PyTorch with cuDNN SDPA, and `comfy_kitchen`.
+- **Model Weights (download separately into your ComfyUI `models/` folders):**
+  - `models/diffusion_models/ming_image_0.2_design_layer_yebisu_int8_bf16mix.safetensors`
+  - `models/text_encoders/ming_image_0.2_ling_mini_2.0_layer_yebisu_w4a8_mix.safetensors`
+  - `models/vae/ming_image_vae_bf16.safetensors`
+- **Optional (for formal proof check):** Lean `v4.10.0`.
+- **Optional (for PSD export):** `Pillow`, `numpy`, `scipy`.
+
+---
+
+## Installation
+
+### Windows (PowerShell)
+
+1. Clone this repository.
+```powershell
+git clone https://github.com/matteo101man/ComfyUI-MingImage-RTX3090-Fast.git
+cd ComfyUI-MingImage-RTX3090-Fast
+```
+2. Run the install script and point it to your ComfyUI folder.
+```powershell
+.\install.ps1 -ComfyDir "F:\ComfyUI-MingImage"
+```
+3. If your ComfyUI commit differs from `5f0c464`, copy the overlay files directly instead.
+```powershell
+.\install.ps1 -ComfyDir "F:\ComfyUI-MingImage" -UseOverlay
+```
+
+### Linux or macOS
+
+1. Clone this repository.
+```bash
+git clone https://github.com/matteo101man/ComfyUI-MingImage-RTX3090-Fast.git
+cd ComfyUI-MingImage-RTX3090-Fast
+```
+2. Run the install script with your ComfyUI path.
+```bash
+./install.sh /path/to/ComfyUI
+```
+3. To copy overlay files instead of `git apply`, add `--overlay`.
+```bash
+./install.sh /path/to/ComfyUI --overlay
+```
+
+---
+
+## Usage
+
+### Option 1: ComfyUI Graphical Interface
+
+1. Start ComfyUI normally with the default `cudaMallocAsync` allocator.
+2. Load your Ming-Image-0.2-Design-Layer workflow.
+3. Add the **Ming-Image Speed Preset** node (`Ming-Image/Acceleration`).
+4. Connect the output of `ModelSamplingFlux` to the `model` input of **Ming-Image Speed Preset**.
+5. Connect the output of **Ming-Image Speed Preset** to the `model` input of `KSampler`.
+6. Select `Exact (Lossless)`, `Balanced Fast (~1.5x)`, or `Turbo Fast (~2x)`.
+7. Queue the prompt.
+
+> **NOTE:** Do not pass `--fast autotune`. That flag disables `cudaMallocAsync` on Windows and adds `0.70 GB` of reserved VRAM.
+
+### Option 2: Automated Cutout Rigging CLI
+
+Run the 2-stage cutout rigging and PSD export script with your chosen speed mode.
+
+```powershell
+# Bit-exact lossless (default)
+python scripts/rig_character_default.py path\to\character.png --speed exact
+
+# Balanced Fast (~1.5x sampling, 49.15 dB PSNR)
+python scripts/rig_character_default.py path\to\character.png --speed balanced
+
+# Turbo Fast (~2x sampling, 45.82 dB PSNR)
+python scripts/rig_character_default.py path\to\character.png --speed turbo
+```
+
+### Disabling Lossless Optimizations for A/B Testing
+
+Set `MING_DISABLE_LOSSLESS_OPT=1` before you start ComfyUI to restore stock behavior.
+
+---
+
+## PSU Safety and Hardware Limits
+
+> **CAUTION:** Do not use `--use-ck-attention` or `comfy_kitchen.sol_attn` on an RTX 3090 with a sensitive power supply. Both backends quantize attention to INT8 and fire all 82 SMs on full-rate INT8 Tensor Cores (`1,024 MAC/clk/SM`). That workload can cause microsecond power spikes (500–600 W) that trip PSU Over-Current Protection (`Kernel-Power` Event ID 41, `BugcheckCode = 0`).
+
+This repository avoids that failure mode completely:
+
+- All lossless optimizations and all speed presets stay on **BF16 cuDNN SDPA** (`256 FMA/clk/SM`).
+- `Balanced Fast (~1.5x)` and `Turbo Fast (~2x)` **reduce** total GPU work by skipping redundant passes and blocks.
+- The benchmark script blocks `--use-ck-attention` and `--use-sage-attention` with a hard runtime check.
+
+---
+
+## Formal Verification in Lean 4
+
+[formal/MingImageRTX3090Proofs.lean](formal/MingImageRTX3090Proofs.lean) contains **34 machine-checked theorems** that prove the mathematical exactness of every lossless optimization:
+
+- Concatenated FFN linear projection (`w13`) equivalence.
+- Chunked FP32 MoE accumulation equivalence across 32-expert partitions.
+- Last-layer dead-token query pruning equivalence (`Q` target slice, full `K` and `V`).
+- Cross-step static context cache and CFG `noise_refiner` deduplication equivalence.
+- Native causal SDPA equivalence without padding tokens.
+- Exact VRAM budget and FLOP reduction bounds.
+
+To check the proofs locally with Lean 4.10.0:
+
+```bash
+lean formal/MingImageRTX3090Proofs.lean
+```
+
+Expected result: exit code `0`, 0 errors, 0 warnings, 0 `sorry`, 0 custom axioms.
+
+---
+
+## Repository Contents
+
+| Path | Purpose |
+| :--- | :--- |
+| [patches/ming_lossless_rtx3090.patch](patches/ming_lossless_rtx3090.patch) | Clean `git diff` patch against `Comfy-Org/ComfyUI@5f0c464` |
+| [comfy_overlay/](comfy_overlay/) | Full modified core files for direct copy installation |
+| [custom_nodes/ming_speed_presets/\_\_init\_\_.py](custom_nodes/ming_speed_presets/__init__.py) | `Ming-Image Speed Preset` ComfyUI custom node |
+| [formal/MingImageRTX3090Proofs.lean](formal/MingImageRTX3090Proofs.lean) | 34 verified Lean 4.10.0 theorems |
+| [scripts/rig_character_default.py](scripts/rig_character_default.py) | 2-stage cutout rigging CLI with `--speed exact\|balanced\|turbo` |
+| [scripts/layers_to_psd.py](scripts/layers_to_psd.py) | Lossless-verified multi-layer PSD exporter |
+| [benchmarks/](benchmarks/) | Reproducible benchmark scripts and verified JSON logs |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Detailed ASD-STE100 technical design guide |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Complete ASD-STE100 benchmark tables and test steps |
+
+---
+
+## License
+
+This repository uses the [MIT License](LICENSE). Model weights belong to [inclusionAI](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design-Layer) under their respective license.

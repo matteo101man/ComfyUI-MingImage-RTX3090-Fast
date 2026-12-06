@@ -1,0 +1,57 @@
+{
+  "load_dit_s": 0.489,
+  "load_te_s": 4.581,
+  "load_vae_s": 0.129,
+  "stage1": {
+    "te_s": 2.02,
+    "vae_enc_s": 0.183,
+    "dit_s": 70.256,
+    "vae_dec_s": 0.519,
+    "total_s": 72.99,
+    "gpu": {
+      "alloc_gb": 15.575,
+      "reserved_gb": 17.938,
+      "peak_alloc_gb": 17.422,
+      "free_gb": 4.499,
+      "total_gb": 24.0
+    },
+    "decoded_shape": [
+      12,
+      1,
+      512,
+      512,
+      4
+    ]
+  },
+  "stage2": {
+    "te_s": 1.788,
+    "vae_enc_s": 0.038,
+    "dit_s": 23.941,
+    "vae_dec_s": 0.21,
+    "total_s": 25.982,
+    "gpu": {
+      "alloc_gb": 16.085,
+      "reserved_gb": 18.562,
+      "peak_alloc_gb": 17.624,
+      "free_gb": 3.911,
+      "total_gb": 24.0
+    },
+    "decoded_shape": [
+      5,
+      1,
+      512,
+      512,
+      4
+    ]
+  },
+  "fidelity": {
+    "psnr_db": Infinity,
+    "ssim": 1.0,
+    "mae_f32": 0.0,
+    "max_abs_f32": 0.0,
+    "u8_exact_pct": 100.0,
+    "u8_within1_pct": 100.0,
+    "u8_max_diff": 0,
+    "latent_max_abs_diff": 0.0
+  }
+}

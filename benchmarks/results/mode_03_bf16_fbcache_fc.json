@@ -1,0 +1,236 @@
+{
+  "tag": "03_bf16_fbcache_fc",
+  "te_s": 2.437,
+  "vae_enc_s": 0.269,
+  "dit_load_s": 14.247,
+  "dit_s": 44.546,
+  "dit_total_s": 58.792,
+  "step_times_s": [
+    6.487,
+    5.639,
+    5.625,
+    0.33,
+    5.636,
+    0.328,
+    5.633,
+    0.328,
+    5.629,
+    0.33,
+    5.633,
+    2.947
+  ],
+  "vae_dec_s": 0.562,
+  "total_s": 62.127,
+  "peak_alloc_gb": 18.205,
+  "free_gb": 3.763,
+  "fc_state": {
+    "step": 12,
+    "skipped_fc": 4,
+    "skipped_cfg1": 1
+  },
+  "fb_stats": {
+    "thresh": 0.14,
+    "start_step": 3,
+    "end_step": 10,
+    "total_calls": 19,
+    "cache_hits": 4,
+    "step_diffs": [
+      {
+        "cond_key": [
+          1
+        ],
+        "call_idx": 0,
+        "t_val": 1.0,
+        "rel_l1": null,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 0,
+        "t_val": 1.0,
+        "rel_l1": null,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          1
+        ],
+        "call_idx": 1,
+        "t_val": 0.9538,
+        "rel_l1": 0.16304,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 1,
+        "t_val": 0.9538,
+        "rel_l1": 0.16196,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          1
+        ],
+        "call_idx": 2,
+        "t_val": 0.9038,
+        "rel_l1": 0.10937,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 2,
+        "t_val": 0.9038,
+        "rel_l1": 0.10937,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 3,
+        "t_val": 0.8492,
+        "rel_l1": 0.09071,
+        "hit": true
+      },
+      {
+        "cond_key": [
+          1
+        ],
+        "call_idx": 3,
+        "t_val": 0.7897,
+        "rel_l1": 0.17699,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 4,
+        "t_val": 0.7897,
+        "rel_l1": 0.17699,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 5,
+        "t_val": 0.7245,
+        "rel_l1": 0.0882,
+        "hit": true
+      },
+      {
+        "cond_key": [
+          1
+        ],
+        "call_idx": 4,
+        "t_val": 0.6525,
+        "rel_l1": 0.17641,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 6,
+        "t_val": 0.6525,
+        "rel_l1": 0.17641,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 7,
+        "t_val": 0.5729,
+        "rel_l1": 0.09002,
+        "hit": true
+      },
+      {
+        "cond_key": [
+          1
+        ],
+        "call_idx": 5,
+        "t_val": 0.4843,
+        "rel_l1": 0.17901,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 8,
+        "t_val": 0.4843,
+        "rel_l1": 0.17901,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 9,
+        "t_val": 0.3849,
+        "rel_l1": 0.0969,
+        "hit": true
+      },
+      {
+        "cond_key": [
+          1
+        ],
+        "call_idx": 6,
+        "t_val": 0.2731,
+        "rel_l1": 0.20543,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 10,
+        "t_val": 0.2731,
+        "rel_l1": 0.20543,
+        "hit": false
+      },
+      {
+        "cond_key": [
+          0
+        ],
+        "call_idx": 11,
+        "t_val": 0.1459,
+        "rel_l1": 0.15511,
+        "hit": false
+      }
+    ]
+  },
+  "fidelity": {
+    "psnr_db": 49.15,
+    "ssim": 0.999942,
+    "mae_f32": 0.001077,
+    "max_abs_f32": 0.60938,
+    "u8_exact_pct": 79.08,
+    "u8_within1_pct": 97.85,
+    "u8_within3_pct": 99.79,
+    "u8_max_diff": 156,
+    "per_layer_psnr": {
+      "00_Composite": 54.8,
+      "01_Front_Hair": 54.22,
+      "02_Eyes_Brows": 48.33,
+      "03_Nose": 52.5,
+      "04_Mouth": 47.12,
+      "05_Head_Base": 51.88,
+      "06_Topwear": 52.88,
+      "07_Arms_Hands": 52.31,
+      "08_Bottomwear": 43.76,
+      "09_Legs_Shoes": 45.15,
+      "10_Back_Hair": 51.99,
+      "11_Background": 55.97
+    },
+    "latent_max_abs_diff": 0.10948
+  }
+}

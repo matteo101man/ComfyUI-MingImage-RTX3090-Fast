@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.pt
+*.safetensors
+*.ckpt
+*.psd
+.cache/
+.venv/
+output/
+input/
+.DS_Store
+Thumbs.db

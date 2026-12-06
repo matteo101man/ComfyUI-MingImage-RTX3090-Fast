@@ -1,0 +1,794 @@
+diff --git a/comfy/ldm/lumina/model.py b/comfy/ldm/lumina/model.py
+index df17442..6780512 100644
+--- a/comfy/ldm/lumina/model.py
++++ b/comfy/ldm/lumina/model.py
+@@ -1,5 +1,6 @@
+ # Code from: https://github.com/Alpha-VLLM/Lumina-Image-2.0/blob/main/models/model.py
+ 
++import os
+ from typing import List, Optional, Tuple
+ 
+ import torch
+@@ -10,6 +11,14 @@ import comfy.model_management
+ import comfy.ops
+ import comfy.quant_ops
+ 
++
++def _ming_lossless_opt_enabled() -> bool:
++    return os.environ.get("MING_DISABLE_LOSSLESS_OPT", "0") != "1"
++
++
++def _ming_fuse_swiglu_enabled() -> bool:
++    return os.environ.get("MING_FUSE_SWIGLU", "0") == "1"
++
+ from comfy.ldm.modules.diffusionmodules.mmdit import TimestepEmbedder
+ from comfy.ldm.modules.attention import AttentionTensorContainer, ComfyAttention, optimized_attention_masked
+ from comfy.ldm.flux.layers import EmbedND
+@@ -161,10 +170,17 @@ class JointAttention(nn.Module):
+             k_scale, _, k_offload_stream = comfy.ops.cast_bias_weight(self.k_norm, xk, offloadable=True)
+             epsilon = self.q_norm.eps if self.q_norm.eps is not None else torch.finfo(torch.float32).eps
+             if self.n_local_heads == self.n_local_kv_heads:
+-                xq, xk = comfy.quant_ops.ck.rms_rope(xq, xk, freqs_cis, q_scale, k_scale, epsilon)
++                if _ming_lossless_opt_enabled():
++                    comfy.quant_ops.ck.rms_rope_(xq, xk, freqs_cis, q_scale, k_scale, epsilon)
++                else:
++                    xq, xk = comfy.quant_ops.ck.rms_rope(xq, xk, freqs_cis, q_scale, k_scale, epsilon)
+             else:
+-                xq = comfy.quant_ops.ck.rms_rope1(xq, freqs_cis, q_scale, epsilon)
+-                xk = comfy.quant_ops.ck.rms_rope1(xk, freqs_cis, k_scale, epsilon)
++                if _ming_lossless_opt_enabled():
++                    comfy.quant_ops.ck.rms_rope1_(xq, freqs_cis, q_scale, epsilon)
++                    comfy.quant_ops.ck.rms_rope1_(xk, freqs_cis, k_scale, epsilon)
++                else:
++                    xq = comfy.quant_ops.ck.rms_rope1(xq, freqs_cis, q_scale, epsilon)
++                    xk = comfy.quant_ops.ck.rms_rope1(xk, freqs_cis, k_scale, epsilon)
+             comfy.ops.uncast_bias_weight(self.q_norm, q_scale, None, q_offload_stream)
+             comfy.ops.uncast_bias_weight(self.k_norm, k_scale, None, k_offload_stream)
+         else:
+@@ -183,6 +199,64 @@ class JointAttention(nn.Module):
+ 
+         return self.out(output)
+ 
++    def forward_target_slice(
++        self,
++        x: torch.Tensor,
++        freqs_cis: torch.Tensor,
++        t_begin: int,
++        t_end: int,
++        transformer_options={},
++    ) -> torch.Tensor:
++        """Exact attention computing outputs only for query rows [t_begin:t_end] while attending to all K/V tokens."""
++        bsz, seqlen, _ = x.shape
++        t_len = t_end - t_begin
++        q_dim = self.n_local_heads * self.head_dim
++        kv_dim = self.n_local_kv_heads * self.head_dim
++
++        can_split_qkv = (
++            not isinstance(getattr(self.qkv, "weight", None), comfy.quant_ops.QuantizedTensor)
++            and getattr(self.qkv, "bias", None) is None
++            and len(getattr(self.qkv, "weight_function", ())) == 0
++            and not getattr(self.qkv, "comfy_force_forward", False)
++        )
++        if can_split_qkv:
++            with comfy.ops.CastBiasWeightContext(self.qkv, x, offloadable=True) as (w_qkv, _):
++                xq = F.linear(x[:, t_begin:t_end], w_qkv[:q_dim])
++                xkv = F.linear(x, w_qkv[q_dim:])
++            xk, xv = torch.split(xkv, [kv_dim, kv_dim], dim=-1)
++        else:
++            xq, xk, xv = torch.split(self.qkv(x), [q_dim, kv_dim, kv_dim], dim=-1)
++            xq = xq[:, t_begin:t_end].contiguous()
++
++        xq = xq.view(bsz, t_len, self.n_local_heads, self.head_dim)
++        xk = xk.view(bsz, seqlen, self.n_local_kv_heads, self.head_dim)
++        xv = xv.view(bsz, seqlen, self.n_local_kv_heads, self.head_dim)
++
++        freqs_q = freqs_cis[:, t_begin:t_end]
++        if self.qk_norm and not comfy.model_management.in_training:
++            q_scale, _, q_offload_stream = comfy.ops.cast_bias_weight(self.q_norm, xq, offloadable=True)
++            k_scale, _, k_offload_stream = comfy.ops.cast_bias_weight(self.k_norm, xk, offloadable=True)
++            epsilon = self.q_norm.eps if self.q_norm.eps is not None else torch.finfo(torch.float32).eps
++            comfy.quant_ops.ck.rms_rope1_(xq, freqs_q, q_scale, epsilon)
++            comfy.quant_ops.ck.rms_rope1_(xk, freqs_cis, k_scale, epsilon)
++            comfy.ops.uncast_bias_weight(self.q_norm, q_scale, None, q_offload_stream)
++            comfy.ops.uncast_bias_weight(self.k_norm, k_scale, None, k_offload_stream)
++        else:
++            xq = self.q_norm(xq)
++            xk = self.k_norm(xk)
++            xq, _ = apply_rope(xq, xq, freqs_q)
++            xk, _ = apply_rope(xk, xk, freqs_cis)
++
++        n_rep = self.n_local_heads // self.n_local_kv_heads
++        if n_rep > 1:
++            xk = xk.unsqueeze(3).repeat(1, 1, 1, n_rep, 1).flatten(2, 3)
++            xv = xv.unsqueeze(3).repeat(1, 1, 1, n_rep, 1).flatten(2, 3)
++        xq = AttentionTensorContainer(xq.movedim(1, 2))
++        xk = AttentionTensorContainer(xk.movedim(1, 2))
++        xv = AttentionTensorContainer(xv.movedim(1, 2))
++        output = optimized_attention_masked(xq, xk, xv, self.n_local_heads, None, skip_reshape=True, transformer_options=transformer_options, preferred_attention=self.comfy_attention)
++        return self.out(output)
++
+ 
+ class FeedForward(nn.Module):
+     def __init__(
+@@ -192,6 +266,7 @@ class FeedForward(nn.Module):
+         multiple_of: int,
+         ffn_dim_multiplier: Optional[float],
+         operation_settings={},
++        fused_ffn: bool = False,
+     ):
+         """
+         Initialize the FeedForward module.
+@@ -210,14 +285,31 @@ class FeedForward(nn.Module):
+         if ffn_dim_multiplier is not None:
+             hidden_dim = int(ffn_dim_multiplier * hidden_dim)
+         hidden_dim = multiple_of * ((hidden_dim + multiple_of - 1) // multiple_of)
++        self.fused_ffn = fused_ffn
+ 
+-        self.w1 = operation_settings.get("operations").Linear(
+-            dim,
+-            hidden_dim,
+-            bias=False,
+-            device=operation_settings.get("device"),
+-            dtype=operation_settings.get("dtype"),
+-        )
++        if fused_ffn:
++            self.w13 = operation_settings.get("operations").Linear(
++                dim,
++                2 * hidden_dim,
++                bias=False,
++                device=operation_settings.get("device"),
++                dtype=operation_settings.get("dtype"),
++            )
++        else:
++            self.w1 = operation_settings.get("operations").Linear(
++                dim,
++                hidden_dim,
++                bias=False,
++                device=operation_settings.get("device"),
++                dtype=operation_settings.get("dtype"),
++            )
++            self.w3 = operation_settings.get("operations").Linear(
++                dim,
++                hidden_dim,
++                bias=False,
++                device=operation_settings.get("device"),
++                dtype=operation_settings.get("dtype"),
++            )
+         self.w2 = operation_settings.get("operations").Linear(
+             hidden_dim,
+             dim,
+@@ -225,19 +317,18 @@ class FeedForward(nn.Module):
+             device=operation_settings.get("device"),
+             dtype=operation_settings.get("dtype"),
+         )
+-        self.w3 = operation_settings.get("operations").Linear(
+-            dim,
+-            hidden_dim,
+-            bias=False,
+-            device=operation_settings.get("device"),
+-            dtype=operation_settings.get("dtype"),
+-        )
+ 
+     # @torch.compile
+     def _forward_silu_gating(self, x1, x3):
+         return clamp_fp16(F.silu(x1) * x3)
+ 
+     def forward(self, x):
++        if self.fused_ffn:
++            h13 = self.w13(x)
++            if _ming_fuse_swiglu_enabled() and not comfy.model_management.in_training and x.dtype != torch.float16:
++                return comfy.ops.linear_input_act(self.w2, h13, "swiglu")
++            h1, h3 = h13.chunk(2, dim=-1)
++            return self.w2(clamp_fp16(F.silu(h1).mul_(h3)))
+         return self.w2(self._forward_silu_gating(self.w1(x), self.w3(x)))
+ 
+ 
+@@ -256,6 +347,7 @@ class JointTransformerBlock(nn.Module):
+         z_image_modulation=False,
+         attn_out_bias=False,
+         operation_settings={},
++        fused_ffn=False,
+     ) -> None:
+         """
+         Initialize a TransformerBlock.
+@@ -282,6 +374,7 @@ class JointTransformerBlock(nn.Module):
+             multiple_of=multiple_of,
+             ffn_dim_multiplier=ffn_dim_multiplier,
+             operation_settings=operation_settings,
++            fused_ffn=fused_ffn,
+         )
+         self.layer_id = layer_id
+         self.attention_norm1 = operation_settings.get("operations").RMSNorm(dim, eps=norm_eps, elementwise_affine=True, device=operation_settings.get("device"), dtype=operation_settings.get("dtype"))
+@@ -322,6 +415,7 @@ class JointTransformerBlock(nn.Module):
+         adaln_input: Optional[torch.Tensor]=None,
+         timestep_zero_index=None,
+         transformer_options={},
++        inplace_x: bool = False,
+     ):
+         """
+         Perform a forward pass through the TransformerBlock.
+@@ -339,6 +433,29 @@ class JointTransformerBlock(nn.Module):
+             assert adaln_input is not None
+             scale_msa, gate_msa, scale_mlp, gate_mlp = self.adaLN_modulation(adaln_input).chunk(4, dim=1)
+ 
++            if timestep_zero_index is None and not comfy.model_management.in_training and _ming_lossless_opt_enabled():
++                h = self.attention_norm1(x).mul_(1.0 + scale_msa.unsqueeze(1))
++                attn_out = self.attention_norm2(
++                    clamp_fp16(self.attention(h, x_mask, freqs_cis, transformer_options=transformer_options))
++                )
++                del h
++                attn_out.mul_(gate_msa.unsqueeze(1).tanh())
++                if inplace_x:
++                    x.add_(attn_out)
++                else:
++                    x = x + attn_out
++                del attn_out
++
++                h = self.ffn_norm1(x).mul_(1.0 + scale_mlp.unsqueeze(1))
++                ffn_out = self.ffn_norm2(clamp_fp16(self.feed_forward(h)))
++                del h
++                ffn_out.mul_(gate_mlp.unsqueeze(1).tanh())
++                if inplace_x:
++                    x.add_(ffn_out)
++                else:
++                    x = x + ffn_out
++                return x
++
+             x = x + apply_gate(gate_msa.unsqueeze(1).tanh(), self.attention_norm2(
+                 clamp_fp16(self.attention(
+                     modulate(self.attention_norm1(x), scale_msa, timestep_zero_index=timestep_zero_index),
+@@ -369,6 +486,34 @@ class JointTransformerBlock(nn.Module):
+             )
+         return x
+ 
++    def forward_target_slice(
++        self,
++        x: torch.Tensor,
++        freqs_cis: torch.Tensor,
++        adaln_input: torch.Tensor,
++        t_begin: int,
++        t_end: int,
++        transformer_options={},
++    ) -> torch.Tensor:
++        """Exact final-block forward computing outputs only for target rows [t_begin:t_end]."""
++        scale_msa, gate_msa, scale_mlp, gate_mlp = self.adaLN_modulation(adaln_input).chunk(4, dim=1)
++        h = self.attention_norm1(x).mul_(1.0 + scale_msa.unsqueeze(1))
++        attn_out = self.attention_norm2(
++            clamp_fp16(self.attention.forward_target_slice(h, freqs_cis, t_begin, t_end, transformer_options=transformer_options))
++        )
++        del h
++        x_t = x[:, t_begin:t_end].contiguous()
++        attn_out.mul_(gate_msa.unsqueeze(1).tanh())
++        x_t.add_(attn_out)
++        del attn_out
++
++        h = self.ffn_norm1(x_t).mul_(1.0 + scale_mlp.unsqueeze(1))
++        ffn_out = self.ffn_norm2(clamp_fp16(self.feed_forward(h)))
++        del h
++        ffn_out.mul_(gate_mlp.unsqueeze(1).tanh())
++        x_t.add_(ffn_out)
++        return x_t
++
+ 
+ class FinalLayer(nn.Module):
+     """
+@@ -486,6 +631,8 @@ class NextDiT(nn.Module):
+         if image_model == "ming_image":
+             self.register_buffer("__ming_image__", torch.empty(0))
+ 
++        fused_ffn = (image_model == "ming_image") and _ming_lossless_opt_enabled()
++
+         self.x_embedder = operation_settings.get("operations").Linear(
+             in_features=patch_size * patch_size * in_channels,
+             out_features=dim,
+@@ -508,6 +655,7 @@ class NextDiT(nn.Module):
+                     modulation=True,
+                     z_image_modulation=z_image_modulation,
+                     operation_settings=operation_settings,
++                    fused_ffn=fused_ffn,
+                 )
+                 for layer_id in range(n_refiner_layers)
+             ]
+@@ -525,6 +673,7 @@ class NextDiT(nn.Module):
+                     qk_norm,
+                     modulation=False,
+                     operation_settings=operation_settings,
++                    fused_ffn=fused_ffn,
+                 )
+                 for layer_id in range(n_refiner_layers)
+             ]
+@@ -581,6 +730,7 @@ class NextDiT(nn.Module):
+                     z_image_modulation=z_image_modulation,
+                     attn_out_bias=False,
+                     operation_settings=operation_settings,
++                    fused_ffn=fused_ffn,
+                 )
+                 for layer_id in range(n_layers)
+             ]
+@@ -634,6 +784,10 @@ class NextDiT(nn.Module):
+         self.rope_embedder = EmbedND(dim=dim // n_heads, theta=rope_theta, axes_dim=axes_dims)
+         self.dim = dim
+         self.n_heads = n_heads
++        # Strictly lossless inference caches (validated by exact torch.equal checks)
++        self._ming_cap_cache = []
++        self._ming_ref_cache = []
++        self._ming_nr_cache = None
+ 
+     def unpatchify(
+         self, x: torch.Tensor, img_size: List[Tuple[int, int]], cap_size: List[int], return_tensor=False, frames=None
+@@ -731,9 +885,230 @@ class NextDiT(nn.Module):
+         return embeds, freqs_cis, cap_feats_len + len(freqs_cis) - 1
+ 
+ 
++    @staticmethod
++    def _rope_options_key(transformer_options):
++        ro = transformer_options.get("rope_options", None)
++        if not ro:
++            return None
++        return (
++            ro.get("scale_y", 1.0),
++            ro.get("scale_x", 1.0),
++            ro.get("shift_y", 0.0),
++            ro.get("shift_x", 0.0),
++        )
++
++    def _has_lora_hooks(self) -> bool:
++        for mod in (self.cap_embedder[1], self.x_embedder):
++            if getattr(mod, "weight_function", None) or getattr(mod, "bias_function", None):
++                return True
++        for blk in (*self.context_refiner, *self.noise_refiner):
++            if getattr(blk.attention.qkv, "weight_function", None) or getattr(blk.attention.out, "weight_function", None):
++                return True
++        return False
++
++    def _patchify_and_embed_lossless(
++        self,
++        x: torch.Tensor,
++        cap_feats: torch.Tensor,
++        t: torch.Tensor,
++        direct_context=None,
++        ref_frames=[],
++        transformer_options={},
++    ):
++        """Strictly bit-exact fast path for non-omni NextDiT (MingImage) inference:
++        1. Cross-step static caching of cap_embedder + cap_rope + context_refiner (validated via torch.equal).
++        2. Cross-step static caching of ref_frames x_embedder + x_pos_ids RoPE (validated via torch.equal).
++        3. Exact CFG deduplication of noise_refiner across cond/uncond (both B=1 sequential and B=2 batched).
++        """
++        bsz = x.shape[0]
++        device = x.device
++        dtype = x.dtype
++        pH = pW = self.patch_size
++        H, W = x.shape[-2], x.shape[-1]
++        img_sizes = [(H, W)] * bsz
++        rope_key = self._rope_options_key(transformer_options)
++
++        # ---- 1. Static cache for cap_embedder + cap_rope + context_refiner ----
++        cap_hit = None
++        for entry in self._ming_cap_cache:
++            c_cap, c_dir, c_bsz, c_dev, c_dtype, c_rk, c_ref, c_fc, c_len_eff = entry
++            if (
++                c_bsz == bsz
++                and c_dev == device
++                and c_dtype == dtype
++                and c_rk == rope_key
++                and c_cap.shape == cap_feats.shape
++                and ((c_dir is None) == (direct_context is None))
++                and (c_dir is None or c_dir.shape == direct_context.shape)
++                and torch.equal(c_cap, cap_feats)
++                and (c_dir is None or torch.equal(c_dir, direct_context))
++            ):
++                cap_hit = (c_ref, c_fc, c_len_eff)
++                break
++
++        if cap_hit is not None:
++            cap_refined, cap_freqs_cis, cap_feats_len_eff = cap_hit
++        else:
++            c_embeds, c_freqs, _ = self.embed_cap(
++                cap_feats, offset=0, bsz=1, device=device, dtype=dtype, cap_extra=direct_context
++            )
++            cap_e = comfy.utils.repeat_to_batch_size(c_embeds[0], bsz)
++            cap_freqs_cis = c_freqs[0]
++            cap_feats_len_eff = c_embeds[0].shape[1]
++            if self.masked_pad_multiple is not None:
++                cap_feats_len_eff = -(-cap_feats_len_eff // self.masked_pad_multiple) * self.masked_pad_multiple
++            cap_refined = cap_e
++            for layer in self.context_refiner:
++                cap_refined = layer(cap_refined, None, cap_freqs_cis, transformer_options=transformer_options)
++            self._ming_cap_cache.append((
++                cap_feats.detach().clone(),
++                direct_context.detach().clone() if direct_context is not None else None,
++                bsz,
++                device,
++                dtype,
++                rope_key,
++                cap_refined,
++                cap_freqs_cis,
++                cap_feats_len_eff,
++            ))
++            if len(self._ming_cap_cache) > 4:
++                self._ming_cap_cache.pop(0)
++
++        # ---- 2. Static cache for ref_frames x_embedder + x_pos_ids RoPE ----
++        x_in = x.unsqueeze(2) if x.ndim == 4 else x
++        B, C, F_frames, H_lat, W_lat = x_in.shape
++
++        ref_hit = None
++        for entry in self._ming_ref_cache:
++            r_shape, r_caplen, r_dev, r_dtype, r_rk, r_snaps, r_emb_cat, r_fcx = entry
++            if (
++                r_shape == (F_frames, H_lat, W_lat)
++                and r_caplen == cap_feats_len_eff
++                and r_dev == device
++                and r_dtype == dtype
++                and r_rk == rope_key
++                and len(r_snaps) == len(ref_frames)
++                and all(rs.shape == rf.shape and torch.equal(rs, rf) for rs, rf in zip(r_snaps, ref_frames))
++            ):
++                ref_hit = (r_emb_cat, r_fcx)
++                break
++
++        if ref_hit is not None:
++            ref_embeds_cat, fc_x = ref_hit
++        else:
++            x_pos_ids = torch.cat(
++                [pos_ids_x(cap_feats_len_eff + 1 + f, H_lat // pH, W_lat // pW, 1, device, transformer_options=transformer_options) for f in range(F_frames)],
++                dim=1,
++            )
++            ref_embeds_list = []
++            for f, ref in enumerate(ref_frames):
++                ref_p = comfy.ldm.common_dit.pad_to_patch_size(ref, (pH, pW))
++                rH, rW = ref_p.shape[-2], ref_p.shape[-1]
++                ref_e = self.x_embedder(
++                    ref_p.view(ref_p.shape[0], C, rH // pH, pH, rW // pW, pW)
++                    .permute(0, 2, 4, 3, 5, 1)
++                    .flatten(3)
++                    .flatten(1, 2)
++                )
++                ref_embeds_list.append(ref_e)
++                x_pos_ids = torch.cat(
++                    (x_pos_ids, pos_ids_x(cap_feats_len_eff + 1 + F_frames + f, rH // pH, rW // pW, 1, device, transformer_options=transformer_options)),
++                    dim=1,
++                )
++            ref_embeds_cat = torch.cat(ref_embeds_list, dim=1) if ref_embeds_list else None
++            if self.pad_tokens_multiple is not None:
++                total_img_toks = F_frames * (H_lat // pH) * (W_lat // pW) + (ref_embeds_cat.shape[1] if ref_embeds_cat is not None else 0)
++                pad_extra = (-total_img_toks) % self.pad_tokens_multiple
++                x_pos_ids = torch.nn.functional.pad(x_pos_ids, (0, 0, 0, pad_extra))
++            fc_x = self.rope_embedder(x_pos_ids).movedim(1, 2)
++            self._ming_ref_cache.append((
++                (F_frames, H_lat, W_lat),
++                cap_feats_len_eff,
++                device,
++                dtype,
++                rope_key,
++                [rf.detach().clone() for rf in ref_frames],
++                ref_embeds_cat,
++                fc_x,
++            ))
++            if len(self._ming_ref_cache) > 4:
++                self._ming_ref_cache.pop(0)
++
++        # ---- 3. Exact CFG deduplication of noise_refiner ----
++        nr_out = None
++        if bsz == 1 and self._ming_nr_cache is not None:
++            c_orig_x, c_t, c_caplen, c_rk, c_refs, c_nr_out = self._ming_nr_cache
++            if (
++                c_caplen == cap_feats_len_eff
++                and c_rk == rope_key
++                and c_orig_x.shape == x.shape
++                and c_orig_x.device == device
++                and c_orig_x.dtype == dtype
++                and c_t.shape == t.shape
++                and len(c_refs) == len(ref_frames)
++                and torch.equal(c_orig_x, x)
++                and torch.equal(c_t, t)
++                and all(rs.shape == rf.shape and torch.equal(rs, rf) for rs, rf in zip(c_refs, ref_frames))
++            ):
++                # Consume immediately after uncond hit so peak VRAM returns to baseline
++                nr_out = c_nr_out
++                self._ming_nr_cache = None
++
++        if nr_out is None:
++            x_tok = self.x_embedder(
++                x_in.view(B, C, F_frames, H_lat // pH, pH, W_lat // pW, pW)
++                .permute(0, 2, 3, 5, 4, 6, 1)
++                .flatten(4)
++                .flatten(1, 3)
++            )
++            if ref_embeds_cat is not None:
++                x_tok = torch.cat((x_tok, comfy.utils.repeat_to_batch_size(ref_embeds_cat, B)), dim=1)
++            if self.pad_tokens_multiple is not None:
++                x_tok, _ = pad_zimage(x_tok, self.x_pad_token, self.pad_tokens_multiple)
++
++            if bsz >= 2 and all(torch.equal(x_tok[0], x_tok[j]) and torch.equal(t[0], t[j]) for j in range(1, bsz)):
++                nr_single = x_tok[:1].contiguous()
++                t_single = t[:1]
++                for layer in self.noise_refiner:
++                    nr_single = layer(nr_single, None, fc_x, t_single, timestep_zero_index=None, transformer_options=transformer_options, inplace_x=True)
++                nr_out = nr_single.expand(bsz, -1, -1).contiguous()
++            else:
++                nr_out = x_tok
++                for layer in self.noise_refiner:
++                    nr_out = layer(nr_out, None, fc_x, t, timestep_zero_index=None, transformer_options=transformer_options, inplace_x=True)
++                if bsz == 1:
++                    self._ming_nr_cache = (
++                        x.detach().clone(),
++                        t.detach().clone(),
++                        cap_feats_len_eff,
++                        rope_key,
++                        [rf.detach().clone() for rf in ref_frames],
++                        nr_out,
++                    )
++
++        img_len = nr_out.shape[1]
++        padded_full_embed = torch.cat((cap_refined, nr_out), dim=1)
++        l_effective_cap_len = [padded_full_embed.shape[1] - img_len] * bsz
++        return padded_full_embed, None, img_sizes, l_effective_cap_len, torch.cat((cap_freqs_cis, fc_x), dim=1), None
++
+     def patchify_and_embed(
+         self, x: torch.Tensor, cap_feats: torch.Tensor, cap_mask: torch.Tensor, t: torch.Tensor, num_tokens, ref_latents=[], ref_contexts=[], siglip_feats=[], direct_context=None, ref_frames=[], transformer_options={}
+     ) -> Tuple[torch.Tensor, torch.Tensor, List[Tuple[int, int]], List[int], torch.Tensor]:
++        patches = transformer_options.get("patches", {})
++        if (
++            _ming_lossless_opt_enabled()
++            and not comfy.model_management.in_training
++            and len(ref_latents) == 0
++            and len(ref_contexts) == 0
++            and cap_feats is not None
++            and self.clip_text_pooled_proj is None
++            and not patches
++            and not self._has_lora_hooks()
++        ):
++            return self._patchify_and_embed_lossless(
++                x, cap_feats, t, direct_context=direct_context, ref_frames=ref_frames, transformer_options=transformer_options
++            )
++
+         bsz = x.shape[0]
+         cap_mask = None  # TODO?
+         main_siglip = None
+@@ -876,9 +1251,31 @@ class NextDiT(nn.Module):
+         transformer_options["total_blocks"] = len(self.layers)
+         transformer_options["block_type"] = "double"
+         img_input = img
+-        for i, layer in enumerate(self.layers):
++        can_inplace_x = (
++            _ming_lossless_opt_enabled()
++            and not comfy.model_management.in_training
++            and "double_block" not in patches
++        )
++        can_prune_last = (
++            can_inplace_x
++            and not omni
++            and mask is None
++            and timestep_zero_index is None
++            and len(self.layers) >= 1
++            and len(set(img_size)) == 1
++            and len(set(cap_size)) == 1
++        )
++        if can_prune_last:
++            pH = pW = self.patch_size
++            t_begin = cap_size[0]
++            t_end = t_begin + (frames or 1) * (img_size[0][0] // pH) * (img_size[0][1] // pW)
++            can_prune_last = (t_begin > 0 or t_end < img.shape[1])
++
++        num_full_layers = len(self.layers) - 1 if can_prune_last else len(self.layers)
++        for i in range(num_full_layers):
++            layer = self.layers[i]
+             transformer_options["block_index"] = i
+-            img = layer(img, mask, freqs_cis, adaln_input, timestep_zero_index=timestep_zero_index, transformer_options=transformer_options)
++            img = layer(img, mask, freqs_cis, adaln_input, timestep_zero_index=timestep_zero_index, transformer_options=transformer_options, inplace_x=can_inplace_x)
+             if "double_block" in patches:
+                 for p in patches["double_block"]:
+                     out = p({"img": img[:, cap_size[0]:], "img_input": img_input[:, cap_size[0]:], "txt": img[:, :cap_size[0]], "pe": freqs_cis[:, cap_size[0]:], "vec": adaln_input, "x": x, "block_index": i, "transformer_options": transformer_options})
+@@ -887,8 +1284,14 @@ class NextDiT(nn.Module):
+                     if "txt" in out:
+                         img[:, :cap_size[0]] = out["txt"]
+ 
+-        img = self.final_layer(img, adaln_input, timestep_zero_index=timestep_zero_index)
+-        img = self.unpatchify(img, img_size, cap_size, return_tensor=x_is_tensor, frames=frames)[..., :h, :w]
++        if can_prune_last:
++            transformer_options["block_index"] = len(self.layers) - 1
++            img = self.layers[-1].forward_target_slice(img, freqs_cis, adaln_input, t_begin, t_end, transformer_options=transformer_options)
++            img = self.final_layer(img, adaln_input, timestep_zero_index=None)
++            img = self.unpatchify(img, img_size, [0] * len(cap_size), return_tensor=x_is_tensor, frames=frames)[..., :h, :w]
++        else:
++            img = self.final_layer(img, adaln_input, timestep_zero_index=timestep_zero_index)
++            img = self.unpatchify(img, img_size, cap_size, return_tensor=x_is_tensor, frames=frames)[..., :h, :w]
+         return -img
+ 
+ 
+diff --git a/comfy/supported_models.py b/comfy/supported_models.py
+index a0822bf..557bdc4 100644
+--- a/comfy/supported_models.py
++++ b/comfy/supported_models.py
+@@ -1289,6 +1289,58 @@ class MingImage(ZImage):
+ 
+     latent_format = latent_formats.MingImage
+ 
++    def process_unet_state_dict(self, state_dict):
++        import os
++        state_dict = super().process_unet_state_dict(state_dict)
++        if os.environ.get("MING_DISABLE_LOSSLESS_OPT", "0") == "1":
++            return state_dict
++        # Lossless bit-exact w1 + w3 -> w13 fusion for NextDiT FeedForward blocks:
++        # cuts FFN ConvRot-256 + INT8 activation quantization kernels in half with 0 extra VRAM.
++        prefixes = sorted({
++            k[:-len("w1.weight")]
++            for k in state_dict
++            if k.endswith(".feed_forward.w1.weight")
++        })
++        for pref in prefixes:
++            w1_k = pref + "w1.weight"
++            w3_k = pref + "w3.weight"
++            if w1_k not in state_dict or w3_k not in state_dict:
++                continue
++            if (pref + "w1.bias") in state_dict or (pref + "w3.bias") in state_dict:
++                continue
++            cq1 = state_dict.get(pref + "w1.comfy_quant", None)
++            cq3 = state_dict.get(pref + "w3.comfy_quant", None)
++            if (cq1 is None) != (cq3 is None):
++                continue
++            if cq1 is not None and not torch.equal(cq1, cq3):
++                continue
++            w1, w3 = state_dict[w1_k], state_dict[w3_k]
++            if w1.dtype != w3.dtype or w1.shape[1:] != w3.shape[1:]:
++                continue
++            # Ensure per-row scales (if quantized) can be concatenated along dim 0
++            scale_suffixes = ("weight_scale", "weight_s_rel", "weight_s_channel")
++            can_fuse = True
++            for suf in scale_suffixes:
++                s1 = state_dict.get(pref + "w1." + suf, None)
++                s3 = state_dict.get(pref + "w3." + suf, None)
++                if (s1 is None) != (s3 is None):
++                    can_fuse = False
++                    break
++                if s1 is not None and (s1.ndim == 0 or s1.dtype != s3.dtype or s1.shape[1:] != s3.shape[1:]):
++                    can_fuse = False
++                    break
++            if not can_fuse:
++                continue
++            state_dict[pref + "w13.weight"] = torch.cat((state_dict.pop(w1_k), state_dict.pop(w3_k)), dim=0).contiguous()
++            for suf in scale_suffixes:
++                k1, k3 = pref + "w1." + suf, pref + "w3." + suf
++                if k1 in state_dict:
++                    state_dict[pref + "w13." + suf] = torch.cat((state_dict.pop(k1), state_dict.pop(k3)), dim=0).contiguous()
++            if cq1 is not None:
++                state_dict[pref + "w13.comfy_quant"] = state_dict.pop(pref + "w1.comfy_quant")
++                state_dict.pop(pref + "w3.comfy_quant", None)
++        return state_dict
++
+     def get_model(self, state_dict, prefix="", device=None):
+         return model_base.MingImage(self, device=device)
+ 
+diff --git a/comfy/text_encoders/ming_image.py b/comfy/text_encoders/ming_image.py
+index cf85fee..0522396 100644
+--- a/comfy/text_encoders/ming_image.py
++++ b/comfy/text_encoders/ming_image.py
+@@ -1,3 +1,5 @@
++import dataclasses
++import os
+ from dataclasses import dataclass
+ 
+ import torch
+@@ -5,13 +7,19 @@ import torch.nn as nn
+ import torch.nn.functional as F
+ from tokenizers import Tokenizer
+ 
++import comfy.model_management
+ import comfy.ops
+ from comfy import sd1_clip
+ from comfy.ldm.modules.attention import optimized_attention_for_device
++from comfy.quant_ops import QuantizedTensor
+ from comfy.text_encoders.llama import MLP, RMSNorm, TransformerBlock, moe_experts_forward, precompute_freqs_cis
+ from comfy.text_encoders.qwen35 import apply_partial_rope
+ from comfy.text_encoders import qwen_vl
+ 
++
++def _ming_te_lossless_opt_enabled() -> bool:
++    return os.environ.get("MING_DISABLE_LOSSLESS_OPT", "0") != "1"
++
+ IMAGE_PATCH_TOKEN = 157157
+ IMAGE_BLOCK = "<image><imagePatch></image>"
+ 
+@@ -73,7 +81,11 @@ class BailingAttention(nn.Module):
+         xq = self.q_norm(xq)
+         xk = self.k_norm(xk)
+         xq, xk = apply_partial_rope(xq, xk, freqs_cis, self.rope_dim)
+-        out = optimized_attention(xq, xk, xv, self.num_heads, mask=attention_mask, skip_reshape=True, enable_gqa=True)
++        if attention_mask is None:
++            out = comfy.ops.scaled_dot_product_attention(xq, xk, xv, attn_mask=None, dropout_p=0.0, is_causal=True, enable_gqa=True)
++            out = out.transpose(1, 2).reshape(batch, seq_len, self.num_heads * self.head_dim)
++        else:
++            out = optimized_attention(xq, xk, xv, self.num_heads, mask=attention_mask, skip_reshape=True, enable_gqa=True)
+         return self.dense(out)
+ 
+ 
+@@ -107,6 +119,49 @@ class BailingExperts(nn.Module):
+         self.down_proj = ops.MoEExperts(num_experts=config.num_experts, in_features=config.moe_intermediate_size, out_features=config.hidden_size, bias=False, device=device, dtype=dtype)
+ 
+     def forward(self, x, topk_idx, topk_weight):
++        if (
++            _ming_te_lossless_opt_enabled()
++            and getattr(self.gate_up_proj, "_full_precision_mm", False)
++            and getattr(self.down_proj, "_full_precision_mm", False)
++            and isinstance(self.gate_up_proj.weight, QuantizedTensor)
++            and isinstance(self.down_proj.weight, QuantizedTensor)
++            and self.gate_up_proj.weight._qdata.ndim == 2
++            and self.down_proj.weight._qdata.ndim == 2
++            and self.gate_up_proj.bias is None
++            and self.down_proj.bias is None
++        ):
++            # Exact chunked FP32 expert bank dequantization (32 experts/chunk = ~402 MB vs 3.22 GB):
++            # bit-identical to full-bank _dequantize_bank while reclaiming ~2.8 GB peak VRAM headroom.
++            num_tokens, top_k = topk_idx.shape
++            order = torch.argsort(topk_idx.reshape(-1))
++            counts = torch.bincount(topk_idx.reshape(-1), minlength=self.num_experts).tolist()
++            sorted_x = x[order // top_k]
++            weight = topk_weight.reshape(-1)[order].unsqueeze(1)
++            sorted_out = torch.empty_like(sorted_x)
++
++            chunk_experts = 32
++            with self.gate_up_proj._cast_bank(x) as (gu_w, _), self.down_proj._cast_bank(x) as (dn_w, _):
++                flat_gu = QuantizedTensor(gu_w._qdata, gu_w._layout_cls, dataclasses.replace(gu_w._params, orig_dtype=x.dtype))
++                flat_dn = QuantizedTensor(dn_w._qdata, dn_w._layout_cls, dataclasses.replace(dn_w._params, orig_dtype=x.dtype))
++                start = 0
++                for c0 in range(0, self.num_experts, chunk_experts):
++                    c1 = min(c0 + chunk_experts, self.num_experts)
++                    chunk_counts = counts[c0:c1]
++                    if not any(chunk_counts):
++                        continue
++                    gu_chunk = self.gate_up_proj._bank_rows(flat_gu, c0, c1).dequantize().view(c1 - c0, self.gate_up_proj.out_features, self.gate_up_proj.in_features)
++                    dn_chunk = self.down_proj._bank_rows(flat_dn, c0, c1).dequantize().view(c1 - c0, self.down_proj.out_features, self.down_proj.in_features)
++                    for local_idx, n in enumerate(chunk_counts):
++                        if n == 0:
++                            continue
++                        gated = comfy.ops._swiglu_eager(F.linear(sorted_x[start:start + n], gu_chunk[local_idx]))
++                        sorted_out[start:start + n] = (F.linear(gated, dn_chunk[local_idx]) * weight[start:start + n]).to(sorted_out.dtype)
++                        start += n
++                    del gu_chunk, dn_chunk
++
++            out = torch.empty_like(sorted_out)
++            out[order] = sorted_out
++            return out.view(num_tokens, top_k, -1).sum(dim=1)
+         return moe_experts_forward(x, topk_idx, topk_weight, self.num_experts, self.gate_up_proj, self.down_proj, comfy.ops._swiglu_eager)
+ 
+ 
+@@ -180,10 +235,20 @@ class BailingMoeV2(nn.Module):
+     def forward(self, x, attention_mask, blocks, capture_layers):
+         seq_len = x.shape[1]
+         freqs_cis = self.freqs_cis(seq_len, blocks, x.device)
+-        neg = torch.finfo(x.dtype).min / 4
+-        mask = torch.full((seq_len, seq_len), neg, dtype=x.dtype, device=x.device).triu_(1)
+-        mask = mask + (attention_mask == 0).to(x.dtype)[:, None, None, :] * neg
+-        optimized_attention = optimized_attention_for_device(x.device, mask=True, small_input=True)
++        use_native_causal = (
++            _ming_te_lossless_opt_enabled()
++            and x.device.type == "cuda"
++            and comfy.model_management.pytorch_attention_enabled()
++            and (attention_mask is None or bool(attention_mask.all()))
++        )
++        if use_native_causal:
++            mask = None
++            optimized_attention = None
++        else:
++            neg = torch.finfo(x.dtype).min / 4
++            mask = torch.full((seq_len, seq_len), neg, dtype=x.dtype, device=x.device).triu_(1)
++            mask = mask + (attention_mask == 0).to(x.dtype)[:, None, None, :] * neg
++            optimized_attention = optimized_attention_for_device(x.device, mask=True, small_input=True)
+         image_mask = torch.zeros(x.shape[:2], dtype=torch.bool, device=x.device)
+         for start, gh, gw in blocks:
+             image_mask[:, start:start + gh * gw] = True
+@@ -330,9 +395,10 @@ class MingImageTEModel(sd1_clip.SD1ClipModel):
+         super().__init__(device=device, dtype=dtype, name="ming_image", clip_model=MingImageClipModel, model_options=model_options)
+ 
+     def memory_estimation_function(self, tokens, device=None):
+-        # both expert banks of a MoE layer sit in fp32 while it runs, on top of the weights; images expand to a few hundred tokens each
++        # Chunked 32-expert FP32 dequant uses 1/8 of the full 256-expert bank (~402 MB vs 3.22 GB).
+         config = BailingMoeV2Config()
+-        banks = 3 * config.hidden_size * config.moe_intermediate_size * config.num_experts * 4
++        chunk_div = 8 if _ming_te_lossless_opt_enabled() else 1
++        banks = (3 * config.hidden_size * config.moe_intermediate_size * config.num_experts * 4) // chunk_div
+         num_tokens = sum(600 if isinstance(t[0], dict) else 1 for batch in tokens.get("ming_image", []) for t in batch)
+         return banks + num_tokens * config.hidden_size * 64
+ 

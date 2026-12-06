@@ -1,0 +1,13 @@
+{
+  "tag": "00_lossless_exact",
+  "te_s": 1.897,
+  "vae_enc_s": 0.187,
+  "dit_s": 70.89,
+  "vae_dec_s": 0.521,
+  "total_s": 73.503,
+  "peak_alloc_gb": 17.422,
+  "free_gb": 4.574,
+  "fc_state": null,
+  "sol_stats": null,
+  "fidelity": null
+}

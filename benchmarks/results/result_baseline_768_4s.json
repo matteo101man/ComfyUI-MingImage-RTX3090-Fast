@@ -1,0 +1,47 @@
+{
+  "load_dit_s": 0.129,
+  "load_te_s": 4.483,
+  "load_vae_s": 0.129,
+  "stage1": {
+    "te_s": 2.073,
+    "vae_enc_s": 0.28,
+    "dit_s": 111.725,
+    "vae_dec_s": 1.304,
+    "total_s": 115.397,
+    "gpu": {
+      "alloc_gb": 6.567,
+      "reserved_gb": 12.875,
+      "peak_alloc_gb": 13.193,
+      "free_gb": 9.812,
+      "total_gb": 24.0
+    },
+    "decoded_shape": [
+      12,
+      1,
+      768,
+      768,
+      4
+    ]
+  },
+  "stage2": {
+    "te_s": 4.82,
+    "vae_enc_s": 0.12,
+    "dit_s": 25.045,
+    "vae_dec_s": 0.497,
+    "total_s": 30.498,
+    "gpu": {
+      "alloc_gb": 15.95,
+      "reserved_gb": 17.594,
+      "peak_alloc_gb": 19.705,
+      "free_gb": 4.933,
+      "total_gb": 24.0
+    },
+    "decoded_shape": [
+      5,
+      1,
+      768,
+      768,
+      4
+    ]
+  }
+}
