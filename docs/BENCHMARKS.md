@@ -66,18 +66,17 @@ Test workflow: Stage 1 character decomposition (`512×512`, 11 layers, `cfg=2.0`
 
 ---
 
-## 3. Full 24-Layer Articulated Cutout Rig (End-to-End 4-Pass Pipeline)
+## 3. Full 18-Layer Side-Profile Cutout Rig (End-to-End 3-Pass Pipeline)
 
-Test command: `rig_character_default.py user_ref_tpose_buns.png --size 512 --split-backhair-ribbons` (includes temporary ComfyUI startup, cold weight load, Stage 1 + 3 Stage 2 passes, joint splits for hands/elbows/knees/ankles/ribbons, and verified 24-layer PSD export).
+Test command: `rig_side_profile.py character_side_profile.png --size 512` (includes temporary ComfyUI startup, cold weight load, Stage 1 + Near/Far Arm Stage 2 passes, vector-aligned joint splits for hands/elbows/knees/ankles, verified 18-layer PSD export, and `rig_skeleton.json`).
 
 | Stage | `Exact (Lossless)` | `Turbo Fast (~2x)` | Speedup |
 | :--- | :---: | :---: | :---: |
-| Stage 1 (11 layers, incl. cold load) | `98.3 s` | `61.3 s` | `1.60×` |
-| Stage 2 Arms (4 layers → Hands/Forearms/UpperArms) | `26.8 s` | `17.2 s` | `1.56×` |
-| Stage 2 Pants (3 layers → Pelvis/Thighs/Shins) | `21.8 s` | `12.6 s` | `1.73×` |
-| Stage 2 Back Hair (3 layers → Buns/Ribbons) | `21.8 s` | `12.4 s` | `1.76×` |
-| **Total 4-Pass 24-Layer Rig** | **`168.7 s`** | **`103.5 s`** | **`1.63×` (`-65.2 s`)** |
-| **24-Layer Restack PSNR vs Exact** | `inf dB` | **`39.94 dB`** | Visually identical |
+| Stage 1 (11 layers, incl. cold load) | `97.3 s` | `62.1 s` | `1.57×` |
+| Stage 2 Near Arm (3 layers → Hand/Forearm/UpperArm) | `21.7 s` | `12.4 s` | `1.75×` |
+| Stage 2 Far Arm (3 layers → Hand/Forearm/UpperArm) | `21.4 s` | `12.3 s` | `1.74×` |
+| **Total 3-Pass 18-Layer Rig** | **`140.4 s`** | **`86.8 s`** | **`1.62×` (`-53.6 s`)** |
+| **18-Layer Restack PSNR / SSIM vs Exact** | `inf dB` / `1.0` | **`40.56 dB` / `0.99924`** | Visually identical |
 
 ---
 

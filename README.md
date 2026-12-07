@@ -84,30 +84,30 @@ The **Ming-Image Speed Preset** node gives you three clear options.
 
 ## Visual Quality Comparison
 
-All images below show the full 2-stage cutout rigging pipeline (`512×512`, `seed=42`, `cfg=2.0`, 4 AI passes + geometric joint splits + lossless PSD export) on an RTX 3090.
+All images below show the full 3-pass side-profile cutout rigging pipeline (`512×512`, `seed=42`, `cfg=2.0`, Stage 1 + Near Arm + Far Arm + circular joint splits + lossless PSD export) on an RTX 3090.
 
-The pipeline outputs **24 independent RGBA layers**: Front Hair, Eyes/Brows (R/L), Nose, Mouth, Head Base, Torso, Upper Arms (R/L), Forearms (R/L), Hands (R/L), Pelvis Bridge, Thighs (R/L), Shins (R/L), Feet/Shoes (R/L), Hair Buns, Hair Ribbons (R/L), and Background.
+The pipeline outputs **18 independent RGBA layers**: Hair, Eye/Brow, Head Base, Torso (cleanly inpainted behind the near arm), Pelvis Cap, Near/Far Upper Arms, Near/Far Forearms, Near/Far Hands, Near/Far Thighs, Near/Far Shins, Near/Far Brown Shoes, and Background.
 
-### Full 24-Layer Restack and Zoomed Detail Crops
+### Full 18-Layer Restack and Zoomed Detail Crops
 
-`Exact (Lossless)` finishes the complete 4-pass rig in `168.7 s`. `Turbo Fast (~2x)` finishes the same 24-layer rig in `103.5 s` (`1.63×` faster end-to-end, `-65.2 s` saved) with visually identical outlines, face features, hands, knees, and feet.
+`Exact (Lossless)` finishes the complete 3-pass rig in `140.4 s`. `Turbo Fast (~2x)` finishes the same 18-layer rig in `86.8 s` (`1.62×` faster end-to-end, `-53.6 s` saved, `40.56 dB` PSNR / `0.99924` SSIM) with visually identical outlines, hair spikes, hands, knees, and shoes.
 
-![Full 24-layer restack comparison with zoomed crops](assets/rig_exact_vs_turbo_sidebyside.png)
+![Full 18-layer restack comparison with zoomed crops](assets/man_exact_vs_turbo_sidebyside.png)
 
-### Articulated Joint Splits (Hands, Elbows, Pelvis, Knees, Ankles, Ribbons)
+### Articulated Joint Splits (Hands, Elbows, Torso, Pelvis, Knees, Ankles)
 
 Every limb splits at its anatomical joint with a circular cap overlap so bones rotate without gaps:
-- **Arms:** AI wrist split (`Hand_R/L`) and circular elbow-cap split (`UpperArm_R/L`, `Forearm_R/L`).
-- **Legs:** Rounded `Pelvis_Bridge`, circular knee-cap split (`Thigh_R/L`, `Shin_R/L`), and ankle-pinch split (`Foot_Shoe_R/L`).
-- **Hair:** Separated `Hair_Bun` and `Hair_Ribbon_R/L`.
+- **Arms:** AI wrist split (`Near/Far_Hand`) and circular elbow-cap split (`Near/Far_UpperArm`, `Near/Far_Forearm`).
+- **Torso and Pelvis:** Cleanly inpainted `Torso` and rounded `Pelvis_Cap` bridge.
+- **Legs:** Circular knee-cap split (`Near/Far_Thigh`, `Near/Far_Shin`) and ankle cuff split (`Near/Far_Shoe`).
 
-![Articulated joint splits zoomed comparison](assets/rig_joints_breakdown.png)
+![Articulated joint splits zoomed comparison](assets/man_joints_breakdown.png)
 
-### Complete 24-Layer Cutout Rig Sheets: Exact (`168.7 s`) vs Turbo Fast (`103.5 s`)
+### Complete 18-Layer Cutout Rig Sheets: Exact (`140.4 s`) vs Turbo Fast (`86.8 s`)
 
-| `Exact (Lossless)` — Full 24-Layer Rig (`168.7 s`) | `Turbo Fast (~2x)` — Full 24-Layer Rig (`103.5 s`) |
+| `Exact (Lossless)` — Full 18-Layer Rig (`140.4 s`) | `Turbo Fast (~2x)` — Full 18-Layer Rig (`86.8 s`) |
 | :---: | :---: |
-| ![Exact Lossless 24-Layer Cutout Rig](assets/full_rig_24layers_exact.png) | ![Turbo Fast 24-Layer Cutout Rig](assets/full_rig_24layers_turbo.png) |
+| ![Exact Lossless 18-Layer Cutout Rig](assets/man_full_rig_exact.png) | ![Turbo Fast 18-Layer Cutout Rig](assets/man_full_rig_turbo.png) |
 
 ---
 
@@ -115,22 +115,12 @@ Every limb splits at its anatomical joint with a circular cap overlap so bones r
 
 This repository includes an end-to-end pipeline from a single 2D character drawing to an articulated cutout rig and a biomechanical 2D walk animation.
 
-### Side-Profile Rigging and Walk Cycle Demo
+1. [scripts/rig_side_profile.py](scripts/rig_side_profile.py) runs 3 `Turbo Fast (~2x)` Ming-Image passes in **`86.8 s`** (`62.1 s` Stage 1 + `12.4 s` Near Arm + `12.3 s` Far Arm) to export **18 articulated RGBA layers**, a verified `.psd`, and `rig_skeleton.json`.
+2. [scripts/animate_side_walk.py](scripts/animate_side_walk.py) loads those 18 layers and measured bone pivots to render a seamless 2D forward-kinematics walk cycle with heel-strike/toe-off ankle roll, natural knee flexion, exact ground-contact pelvis solving, opposite arm swing, head stabilization, and eye blink.
 
-We tested the full pipeline on a newly generated 90° side-profile character (spiky hair, dark green turtleneck, black slacks, and brown oxford shoes):
-
-1. [scripts/rig_side_profile.py](scripts/rig_side_profile.py) ran 3 `Turbo Fast (~2x)` Ming-Image passes in **`86.8 s`** (`62.1 s` Stage 1 + `12.4 s` Near Arm + `12.3 s` Far Arm) to export **18 articulated RGBA layers**, a verified `.psd`, and `rig_skeleton.json`.
-2. [scripts/animate_side_walk.py](scripts/animate_side_walk.py) loaded the 18 layers and measured pivots to render a seamless 2D forward-kinematics walk cycle with heel-strike/toe-off ankle roll, natural knee flexion, exact ground-contact pelvis solving, opposite arm swing, head stabilization, and eye blink.
-
-| Live Looping 2D FK Walk Cycle (`Turbo Fast` 18-Layer Rig) | 18-Layer Side-Profile Cutout Rig Sheet (`86.8 s`) |
+| Live Looping 2D FK Walk Cycle (`Turbo Fast` 18-Layer Rig) | 8-Phase Biomechanical Gait Breakdown |
 | :---: | :---: |
-| ![Realistic Side-Profile Walk Cycle](assets/spiky_man_walk_cycle.gif) | ![18-Layer Side-Profile Cutout Rig](assets/spiky_man_side_rig_sheet.png) |
-
-### 8-Phase Biomechanical Gait Breakdown
-
-Every phase keeps exact floor contact (`hip dy` rises at Passing and drops at Down), anatomical knee flexion, and seamless circular joint overlaps across shoulders, elbows, wrists, hips, knees, and ankles.
-
-![8-Phase Biomechanical Walk Cycle](assets/spiky_man_walk_8phases.png)
+| ![Realistic Side-Profile Walk Cycle](assets/spiky_man_walk_cycle.gif) | ![8-Phase Biomechanical Walk Cycle](assets/spiky_man_walk_8phases.png) |
 
 Read [docs/RIGGING_AND_ANIMATION.md](docs/RIGGING_AND_ANIMATION.md) for the full bone hierarchy, gait rules, and CLI commands.
 
@@ -151,7 +141,7 @@ flowchart LR
     F --> I["Last-Layer Dead-Token Prune + VAE Decode"]
     G --> I
     H --> I
-    I --> J["24 Articulated RGBA Layers + Lossless PSD"]
+    I --> J["18-24 Articulated RGBA Layers + Lossless PSD + 2D FK Walk"]
 ```
 
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full implementation details.
