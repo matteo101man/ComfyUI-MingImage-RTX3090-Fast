@@ -14,13 +14,14 @@
 2. [Comparison with Upstream Ming-Image and Stock ComfyUI](#comparison-with-upstream-ming-image-and-stock-comfyui)
 3. [Speed Presets](#speed-presets)
 4. [Visual Quality Comparison](#visual-quality-comparison)
-5. [System Architecture](#system-architecture)
-6. [Requirements](#requirements)
-7. [Installation](#installation)
-8. [Usage](#usage)
-9. [PSU Safety and Hardware Limits](#psu-safety-and-hardware-limits)
-10. [Formal Verification in Lean 4](#formal-verification-in-lean-4)
-11. [Repository Contents](#repository-contents)
+5. [Cutout Rigging and Realistic Walk Animation](#cutout-rigging-and-realistic-walk-animation)
+6. [System Architecture](#system-architecture)
+7. [Requirements](#requirements)
+8. [Installation](#installation)
+9. [Usage](#usage)
+10. [PSU Safety and Hardware Limits](#psu-safety-and-hardware-limits)
+11. [Formal Verification in Lean 4](#formal-verification-in-lean-4)
+12. [Repository Contents](#repository-contents)
 
 ---
 
@@ -107,6 +108,31 @@ Every limb splits at its anatomical joint with a circular cap overlap so bones r
 | `Exact (Lossless)` — Full 24-Layer Rig (`168.7 s`) | `Turbo Fast (~2x)` — Full 24-Layer Rig (`103.5 s`) |
 | :---: | :---: |
 | ![Exact Lossless 24-Layer Cutout Rig](assets/full_rig_24layers_exact.png) | ![Turbo Fast 24-Layer Cutout Rig](assets/full_rig_24layers_turbo.png) |
+
+---
+
+## Cutout Rigging and Realistic Walk Animation
+
+This repository includes an end-to-end pipeline from a single 2D character drawing to an articulated cutout rig and a biomechanical 2D walk animation.
+
+### Side-Profile Rigging and Walk Cycle Demo
+
+We tested the full pipeline on a newly generated 90° side-profile character (spiky hair, dark green turtleneck, black slacks, and brown oxford shoes):
+
+1. [scripts/rig_side_profile.py](scripts/rig_side_profile.py) ran 3 `Turbo Fast (~2x)` Ming-Image passes in **`86.8 s`** (`62.1 s` Stage 1 + `12.4 s` Near Arm + `12.3 s` Far Arm) to export **18 articulated RGBA layers**, a verified `.psd`, and `rig_skeleton.json`.
+2. [scripts/animate_side_walk.py](scripts/animate_side_walk.py) loaded the 18 layers and measured pivots to render a seamless 2D forward-kinematics walk cycle with heel-strike/toe-off ankle roll, natural knee flexion, exact ground-contact pelvis solving, opposite arm swing, head stabilization, and eye blink.
+
+| Live Looping 2D FK Walk Cycle (`Turbo Fast` 18-Layer Rig) | 18-Layer Side-Profile Cutout Rig Sheet (`86.8 s`) |
+| :---: | :---: |
+| ![Realistic Side-Profile Walk Cycle](assets/spiky_man_walk_cycle.gif) | ![18-Layer Side-Profile Cutout Rig](assets/spiky_man_side_rig_sheet.png) |
+
+### 8-Phase Biomechanical Gait Breakdown
+
+Every phase keeps exact floor contact (`hip dy` rises at Passing and drops at Down), anatomical knee flexion, and seamless circular joint overlaps across shoulders, elbows, wrists, hips, knees, and ankles.
+
+![8-Phase Biomechanical Walk Cycle](assets/spiky_man_walk_8phases.png)
+
+Read [docs/RIGGING_AND_ANIMATION.md](docs/RIGGING_AND_ANIMATION.md) for the full bone hierarchy, gait rules, and CLI commands.
 
 ---
 
@@ -257,11 +283,14 @@ Expected result: exit code `0`, 0 errors, 0 warnings, 0 `sorry`, 0 custom axioms
 | [comfy_overlay/](comfy_overlay/) | Full modified core files for direct copy installation |
 | [custom_nodes/ming_speed_presets/\_\_init\_\_.py](custom_nodes/ming_speed_presets/__init__.py) | `Ming-Image Speed Preset` ComfyUI custom node |
 | [formal/MingImageRTX3090Proofs.lean](formal/MingImageRTX3090Proofs.lean) | 34 verified Lean 4.10.0 theorems |
-| [scripts/rig_character_default.py](scripts/rig_character_default.py) | 2-stage cutout rigging CLI with `--speed exact\|balanced\|turbo` |
+| [scripts/rig_character_default.py](scripts/rig_character_default.py) | Front T-pose 24-layer cutout rigging CLI with `--speed exact\|balanced\|turbo` |
+| [scripts/rig_side_profile.py](scripts/rig_side_profile.py) | 90° side-profile 18-layer cutout rigging CLI + `rig_skeleton.json` exporter |
+| [scripts/animate_side_walk.py](scripts/animate_side_walk.py) | 2D FK biomechanical walk animator (GIF, 60 FPS MP4, 8-phase sheet) |
 | [scripts/layers_to_psd.py](scripts/layers_to_psd.py) | Lossless-verified multi-layer PSD exporter |
 | [benchmarks/](benchmarks/) | Reproducible benchmark scripts and verified JSON logs |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Technical design guide |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Complete benchmark tables and test steps |
+| [docs/RIGGING_AND_ANIMATION.md](docs/RIGGING_AND_ANIMATION.md) | Cutout rigging and 2D FK walk animation guide |
 
 ---
 
