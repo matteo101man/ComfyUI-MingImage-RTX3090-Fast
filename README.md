@@ -14,7 +14,7 @@
 2. [Comparison with Upstream Ming-Image and Stock ComfyUI](#comparison-with-upstream-ming-image-and-stock-comfyui)
 3. [Speed Presets](#speed-presets)
 4. [Visual Quality Comparison](#visual-quality-comparison)
-5. [Cutout Rigging and Realistic Walk Animation](#cutout-rigging-and-realistic-walk-animation)
+5. [Cutout Rigging, Hand/Finger Articulation, and Mouth Phonemes](#cutout-rigging-handfinger-articulation-and-mouth-phonemes)
 6. [System Architecture](#system-architecture)
 7. [Requirements](#requirements)
 8. [Installation](#installation)
@@ -111,9 +111,11 @@ Every limb splits at its anatomical joint with a circular cap overlap so bones r
 
 ---
 
-## Cutout Rigging and Realistic Walk Animation
+## Cutout Rigging, Hand/Finger Articulation, and Mouth Phonemes
 
-This repository includes an end-to-end pipeline from a single 2D character drawing to an articulated cutout rig and a biomechanical 2D walk animation.
+This repository includes an end-to-end rigging and animation suite built around the same character:
+
+### 1. Side-Profile 18-Layer Rig and Realistic Walk Cycle
 
 1. [scripts/rig_side_profile.py](scripts/rig_side_profile.py) runs 3 `Turbo Fast (~2x)` Ming-Image passes in **`86.8 s`** (`62.1 s` Stage 1 + `12.4 s` Near Arm + `12.3 s` Far Arm) to export **18 articulated RGBA layers**, a verified `.psd`, and `rig_skeleton.json`.
 2. [scripts/animate_side_walk.py](scripts/animate_side_walk.py) loads those 18 layers and measured bone pivots to render a seamless 2D forward-kinematics walk cycle with heel-strike/toe-off ankle roll, natural knee flexion, exact ground-contact pelvis solving, opposite arm swing, head stabilization, and eye blink.
@@ -122,7 +124,29 @@ This repository includes an end-to-end pipeline from a single 2D character drawi
 | :---: | :---: |
 | ![Realistic Side-Profile Walk Cycle](assets/spiky_man_walk_cycle.gif) | ![8-Phase Biomechanical Walk Cycle](assets/spiky_man_walk_8phases.png) |
 
-Read [docs/RIGGING_AND_ANIMATION.md](docs/RIGGING_AND_ANIMATION.md) for the full bone hierarchy, gait rules, and CLI commands.
+### 2. Individual Articulated Fingers (Open Hand ↔ Clenched Fist)
+
+Full-body `512×512` frames leave only ~4 pixels per finger, so individual digits need a dedicated close-up rig:
+
+1. [scripts/rig_hand_fingers.py](scripts/rig_hand_fingers.py) uses Euclidean distance-transform palm isolation and morphological opening to split an open 5-finger hand (left or right) into **12 lossless RGBA layers** (`Palm_Wrist`, plus `Proximal` and `Distal` phalanges with circular MCP/PIP knuckle caps for `Thumb`, `Index`, `Middle`, `Ring`, and `Pinky`), a verified 12-layer `.psd`, and `hand_skeleton.json`.
+2. [scripts/animate_hand_fist.py](scripts/animate_hand_fist.py) animates a staggered fist clench and release: Pinky → Ring → Middle → Index adduct and fold across the palm first, the Thumb sweeps across the front to lock the fist, and the Thumb unhooks first when opening back to a flat hand.
+
+| Live Looping Open Hand ↔ Clenched Fist (12-Layer Rig) | 6-Stage Fist Clench and Release Breakdown |
+| :---: | :---: |
+| ![Open Hand to Clenched Fist Animation](assets/man_hand_fist_cycle.gif) | ![6-Stage Fist Curl and Uncurl Breakdown](assets/man_hand_fist_6stages.png) |
+
+![12-Layer Individual Finger Cutout Rig Sheet](assets/man_hand_12layers_sheet.png)
+
+### 3. Mouth Phoneme (Viseme) Lip-Sync Rig
+
+1. [scripts/rig_mouth_phonemes.py](scripts/rig_mouth_phonemes.py) extracts and aligns **7 mouth phoneme visemes** (`closed`, `open`, `wide`, `pucker`, `bite`, `tongue`, `closed_blink`) using upper-head registration so the head stays rock-steady with zero jitter while speaking.
+2. It also runs Ming-Image (`Turbo Fast (~2x)`) to separate the articulated head from the neck/collar, exports a verified 7-layer `.psd` and `phoneme_map.json` (ARPAbet phoneme → viseme table), and renders a synchronized lip-sync talking animation.
+
+| Live Looping Mouth Phoneme Lip-Sync Demo | Aligned 7-Viseme Phoneme Rig Set |
+| :---: | :---: |
+| ![Mouth Phoneme Lip-Sync Animation](assets/man_mouth_phonemes.gif) | ![Aligned 7-Viseme Mouth Phoneme Sheet](assets/man_phonemes_sheet.png) |
+
+Read [docs/RIGGING_AND_ANIMATION.md](docs/RIGGING_AND_ANIMATION.md) for the full bone hierarchy, fist curl controls, phoneme map, and CLI commands.
 
 ---
 
@@ -276,6 +300,9 @@ Expected result: exit code `0`, 0 errors, 0 warnings, 0 `sorry`, 0 custom axioms
 | [scripts/rig_character_default.py](scripts/rig_character_default.py) | Front T-pose 24-layer cutout rigging CLI with `--speed exact\|balanced\|turbo` |
 | [scripts/rig_side_profile.py](scripts/rig_side_profile.py) | 90° side-profile 18-layer cutout rigging CLI + `rig_skeleton.json` exporter |
 | [scripts/animate_side_walk.py](scripts/animate_side_walk.py) | 2D FK biomechanical walk animator (GIF, 60 FPS MP4, 8-phase sheet) |
+| [scripts/rig_hand_fingers.py](scripts/rig_hand_fingers.py) | 12-layer individual finger hand rigger + `hand_skeleton.json` exporter |
+| [scripts/animate_hand_fist.py](scripts/animate_hand_fist.py) | Staggered Open-Hand ↔ Clenched-Fist animator (GIF, 60 FPS MP4, 6-stage sheet) |
+| [scripts/rig_mouth_phonemes.py](scripts/rig_mouth_phonemes.py) | 7-viseme mouth phoneme rigger, `phoneme_map.json`, and lip-sync animator |
 | [scripts/layers_to_psd.py](scripts/layers_to_psd.py) | Lossless-verified multi-layer PSD exporter |
 | [benchmarks/](benchmarks/) | Reproducible benchmark scripts and verified JSON logs |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Technical design guide |

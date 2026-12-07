@@ -10,8 +10,10 @@ This repository includes two automated rigging scripts built on Ming-Image-0.2-D
 
 | Pipeline Script | Target View | AI Passes | Output Layers | Key Articulated Joints |
 | :--- | :--- | :---: | :---: | :--- |
-| [scripts/rig_character_default.py](../scripts/rig_character_default.py) | Front T-pose or A-pose | `3–4` | `22–24` RGBA layers + PSD | Shoulders, elbows, wrists, pelvis, hips, knees, ankles, eyes, hair buns/ribbons |
+| [scripts/rig_character_default.py](../scripts/rig_character_default.py) | Front T-pose or A-pose | `3–4` | `22–24` RGBA layers + PSD | Shoulders, elbows, wrists, pelvis, hips, knees, ankles, eyes, hair |
 | [scripts/rig_side_profile.py](../scripts/rig_side_profile.py) | Strict 90° side profile (facing right) | `3` | `18` RGBA layers + PSD + `rig_skeleton.json` | Near/Far shoulders, elbows, wrists, pelvis, Near/Far hips, knees, ankles, head, hair, eye |
+| [scripts/rig_hand_fingers.py](../scripts/rig_hand_fingers.py) | High-res open palm hand (left or right) | `0` (lossless CV) | `12` RGBA layers + PSD + `hand_skeleton.json` | Wrist, Thumb (CMC + IP), Index/Middle/Ring/Pinky (MCP + PIP) |
+| [scripts/rig_mouth_phonemes.py](../scripts/rig_mouth_phonemes.py) | 6-panel side-profile viseme sheet | `1` (head/neck split) | `7` aligned visemes + PSD + `phoneme_map.json` | `closed`, `open`, `wide`, `pucker`, `bite`, `tongue`, `closed_blink` |
 
 ### How Joint Splitting Works
 
@@ -71,3 +73,55 @@ Outputs inside `output\my_side_rig\animations\`:
 - `spiky_man_walk_cycle.gif` — Seamless 30 FPS looping GIF.
 - `spiky_man_walk_cycle.mp4` — Smooth 60 FPS H.264 video (when PyAV is installed).
 - `walk_cycle_8phases.png` — 8-phase gait inspection contact sheet.
+
+---
+
+## 4. Individual Finger Rigging and Fist Animation
+
+### Why a Dedicated Hand Rig Works Better
+
+In a `512×512` full-body frame, a single finger is only ~4 pixels wide. A dedicated high-resolution close-up gives each finger 25–45 pixels of width so every knuckle and crease stays crisp.
+
+[scripts/rig_hand_fingers.py](../scripts/rig_hand_fingers.py) isolates the palm with an Euclidean distance-transform opening sweep, separates all 5 digits without diffusion ghosting, auto-detects left vs right hand thumb placement, and splits each digit along its PCA axis into `Proximal` and `Distal` phalanges with circular MCP/PIP joint caps.
+
+### Fist Clench and Release Rules
+
+[scripts/animate_hand_fist.py](../scripts/animate_hand_fist.py) drives all 11 hand joints through a smooth `0.0 -> 1.0 -> 0.0` loop:
+
+- **Adduction:** Splayed fingers rotate inward toward vertical and tuck side-by-side to close finger gaps.
+- **3D Phalanx Foreshortening:** Proximal phalanges shorten smoothly into the top knuckle ridge while distal phalanges fold downward over the palm.
+- **Staggered Order:** On clench, `Pinky -> Ring -> Middle -> Index` fold first, and `Thumb` sweeps across the front of Index and Middle last to lock the fist. On release, `Thumb` unhooks first before the fingers unfurl.
+
+### Commands
+
+```powershell
+# 1. Split open hand into 12 articulated RGBA layers + verified PSD + hand_skeleton.json
+python scripts/rig_hand_fingers.py path\to\open_hand.png --size 512 --output-dir output\my_hand_rig
+
+# 2. Render Open Hand <-> Clenched Fist animation (GIF, 60 FPS MP4, 6-stage sheet)
+python scripts/animate_hand_fist.py output\my_hand_rig
+```
+
+---
+
+## 5. Mouth Phoneme (Viseme) Lip-Sync Rigging
+
+[scripts/rig_mouth_phonemes.py](../scripts/rig_mouth_phonemes.py) builds a jitter-free 7-viseme mouth rig compatible with standard English ARPAbet phonemes and audio cue timelines (`[(time_sec, viseme)]`):
+
+| Viseme ID | Mapped Phonemes (ARPAbet) | Mouth Shape |
+| :--- | :--- | :--- |
+| `closed` | `REST`, `SIL`, `M`, `B`, `P` | Lips closed, eye open |
+| `open` | `AA`, `AE`, `AH`, `AO`, `AW`, `AY`, `K`, `G`, `HH` | Wide open jaw showing teeth and mouth interior |
+| `wide` | `IY`, `IH`, `EY`, `EH`, `S`, `Z`, `SH`, `CH`, `JH`, `Y` | Wide grin with clenched teeth |
+| `pucker` | `UW`, `UH`, `OW`, `OY`, `W`, `R` | Small rounded puckered lips |
+| `bite` | `F`, `V` | Upper teeth resting on lower lip |
+| `tongue` | `L`, `TH`, `DH`, `T`, `D`, `N`, `NG` | Open mouth with tongue tip behind upper teeth |
+| `closed_blink` | Blink override | Lips closed, eye shut |
+
+### Command
+
+```powershell
+python scripts/rig_mouth_phonemes.py path\to\viseme_2x3_sheet.png --speed turbo --output-dir output\my_mouth_rig
+```
+
+Outputs `head_<viseme>.png`, `phoneme_map.json`, `man_phonemes_sheet.png`, `man_mouth_phonemes.gif`, a verified 7-layer `.psd`, and Ming-Image `ming_upper_head.png` / `ming_lower_jaw.png`.
