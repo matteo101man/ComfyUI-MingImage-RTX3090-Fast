@@ -435,9 +435,9 @@ def main() -> int:
 
     # Load 12-layer articulated side-profile hand renderer (fast 256x256 work buffer)!
     hand_renderer = ArticulatedHandRenderer(args.hand_dir, work_size=256)
-    # Exact anatomical side-profile scale on 256x256 buffer (skin length ~174px -> ~44px, slim side profile ~20px!)
-    hand_sx = 0.255 if hand_renderer.is_horiz else 0.155
-    hand_sy = 0.185 if hand_renderer.is_horiz else 0.155
+    # Natural adult side-profile scale on 256x256 buffer (~55px long, ~25px profile)
+    hand_sx = 0.315 if hand_renderer.is_horiz else 0.155
+    hand_sy = 0.240 if hand_renderer.is_horiz else 0.155
 
     def render_at(phi_global: float, total_cycles: int) -> np.ndarray:
         phi = phi_global % 1.0
