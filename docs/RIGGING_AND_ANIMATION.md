@@ -125,3 +125,21 @@ python scripts/rig_mouth_phonemes.py path\to\viseme_2x3_sheet.png --speed turbo 
 ```
 
 Outputs `head_<viseme>.png`, `phoneme_map.json`, `man_phonemes_sheet.png`, `man_mouth_phonemes.gif`, a verified 7-layer `.psd`, and Ming-Image `ming_upper_head.png` / `ming_lower_jaw.png`.
+
+---
+
+## 6. Unified Expressive Animation (Walk + Phoneme Speech + Clenching/Opening Fists)
+
+[scripts/animate_side_walk_expressive.py](../scripts/animate_side_walk_expressive.py) combines all three rigs directly on the walking character:
+
+- Strips the collar from the 7 aligned viseme heads and mounts them onto the live walking `M_head` bone behind the torso turtleneck collar.
+- Strips the cuff from the 12-layer hand rig, renders each frame's finger-curl state onto a transparent RGBA buffer, and mounts both hands onto the live swinging `wr_near` and `wr_far` wrists inside the forearm sleeve cuffs.
+- Drives walking gait, synchronized phoneme mouth switches (with blink), and staggered fist clench/release simultaneously.
+
+### Command
+
+```powershell
+python scripts/animate_side_walk_expressive.py --body-dir output\my_side_rig --mouth-dir output\my_mouth_rig --hand-dir output\my_hand_rig
+```
+
+Outputs `man_walk_talk_fist.gif`, `man_walk_talk_fist.mp4`, and `man_walk_talk_fist_8frames.png`.

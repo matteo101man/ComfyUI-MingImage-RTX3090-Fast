@@ -115,14 +115,19 @@ Every limb splits at its anatomical joint with a circular cap overlap so bones r
 
 This repository includes an end-to-end rigging and animation suite built around the same character:
 
-### 1. Side-Profile 18-Layer Rig and Realistic Walk Cycle
+### 1. Side-Profile 18-Layer Rig, Realistic Walk, and Unified Expressive Walk (Walk + Talk + Fist)
 
 1. [scripts/rig_side_profile.py](scripts/rig_side_profile.py) runs 3 `Turbo Fast (~2x)` Ming-Image passes in **`86.8 s`** (`62.1 s` Stage 1 + `12.4 s` Near Arm + `12.3 s` Far Arm) to export **18 articulated RGBA layers**, a verified `.psd`, and `rig_skeleton.json`.
-2. [scripts/animate_side_walk.py](scripts/animate_side_walk.py) loads those 18 layers and measured bone pivots to render a seamless 2D forward-kinematics walk cycle with heel-strike/toe-off ankle roll, natural knee flexion, exact ground-contact pelvis solving, opposite arm swing, head stabilization, and eye blink.
+2. [scripts/animate_side_walk.py](scripts/animate_side_walk.py) renders the standard biomechanical walk cycle (heel-strike/toe-off ankle roll, natural knee flexion, exact ground-contact pelvis solver, opposite arm swing, head stabilization, and eye blink).
+3. [scripts/animate_side_walk_expressive.py](scripts/animate_side_walk_expressive.py) mounts BOTH the **7-viseme mouth phoneme head** onto his live `M_head` bone and the **12-layer articulated 5-finger hands** onto his live swinging wrists so he walks, speaks phonemes, and clenches/opens his fists in one animation.
 
-| Live Looping 2D FK Walk Cycle (`Turbo Fast` 18-Layer Rig) | 8-Phase Biomechanical Gait Breakdown |
+| Standard Biomechanical Walk Cycle | Unified Walk + Phoneme Speech + Clenching/Opening Fists |
 | :---: | :---: |
-| ![Realistic Side-Profile Walk Cycle](assets/spiky_man_walk_cycle.gif) | ![8-Phase Biomechanical Walk Cycle](assets/spiky_man_walk_8phases.png) |
+| ![Realistic Side-Profile Walk Cycle](assets/spiky_man_walk_cycle.gif) | ![Unified Walk + Talk + Fist Clench/Open](assets/man_walk_talk_fist.gif) |
+
+![Unified Walk + Talk + Fist 8-Frame Breakdown](assets/man_walk_talk_fist_8frames.png)
+
+![8-Phase Biomechanical Walk Cycle](assets/spiky_man_walk_8phases.png)
 
 ### 2. Individual Articulated Fingers (Open Hand ↔ Clenched Fist)
 
@@ -300,6 +305,7 @@ Expected result: exit code `0`, 0 errors, 0 warnings, 0 `sorry`, 0 custom axioms
 | [scripts/rig_character_default.py](scripts/rig_character_default.py) | Front T-pose 24-layer cutout rigging CLI with `--speed exact\|balanced\|turbo` |
 | [scripts/rig_side_profile.py](scripts/rig_side_profile.py) | 90° side-profile 18-layer cutout rigging CLI + `rig_skeleton.json` exporter |
 | [scripts/animate_side_walk.py](scripts/animate_side_walk.py) | 2D FK biomechanical walk animator (GIF, 60 FPS MP4, 8-phase sheet) |
+| [scripts/animate_side_walk_expressive.py](scripts/animate_side_walk_expressive.py) | Unified walk + mounted 7-viseme talking mouth + 12-layer clenching/opening fists |
 | [scripts/rig_hand_fingers.py](scripts/rig_hand_fingers.py) | 12-layer individual finger hand rigger + `hand_skeleton.json` exporter |
 | [scripts/animate_hand_fist.py](scripts/animate_hand_fist.py) | Staggered Open-Hand ↔ Clenched-Fist animator (GIF, 60 FPS MP4, 6-stage sheet) |
 | [scripts/rig_mouth_phonemes.py](scripts/rig_mouth_phonemes.py) | 7-viseme mouth phoneme rigger, `phoneme_map.json`, and lip-sync animator |
