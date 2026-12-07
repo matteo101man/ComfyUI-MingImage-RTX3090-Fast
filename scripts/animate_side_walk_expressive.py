@@ -170,20 +170,24 @@ def strip_green_collar_from_viseme(im: Image.Image) -> np.ndarray:
     return arr.astype(np.float32)
 
 
-def strip_green_cuff_from_palm(im: Image.Image) -> tuple[np.ndarray, float]:
-    """Remove the green cuff from the hand rig's Palm_Wrist so the skin wrist tucks into the body sleeve cuff."""
+def strip_green_cuff_from_palm(im: Image.Image, is_horizontal: bool = False) -> tuple[np.ndarray, float]:
+    """Remove the green cuff from Palm_Wrist so the skin wrist tucks cleanly into the body sleeve cuff."""
     arr = np.array(im.convert("RGBA"), dtype=np.uint8)
     m = arr[..., 3] > 20
     r, g, b = arr[..., 0].astype(np.int32), arr[..., 1].astype(np.int32), arr[..., 2].astype(np.int32)
     green = m & (g > r + 8) & (g > b + 4) & (g < 135)
-    cuff_y = 420.0
+    cuff_pos = 128.0 if is_horizontal else 420.0
     if green.any():
-        gys, _ = np.where(green)
-        cuff_y = float(np.percentile(gys, 5))
+        gys, gxs = np.where(green)
         collar = ndimage.binary_dilation(green, iterations=3)
         arr[collar, 3] = 0
-        arr[int(cuff_y) + 4 :, :, 3] = 0
-    return arr.astype(np.float32), cuff_y
+        if is_horizontal:
+            cuff_pos = float(np.percentile(gxs, 95))
+            arr[:, : max(0, int(cuff_pos) - 4), 3] = 0
+        else:
+            cuff_pos = float(np.percentile(gys, 5))
+            arr[int(cuff_pos) + 4 :, :, 3] = 0
+    return arr.astype(np.float32), cuff_pos
 
 
 def make_studio_floor_bg(W: int, H: int, ground_y: float, scroll_x: float, shadow_cx: float, shadow_rx: float) -> np.ndarray:
@@ -213,23 +217,40 @@ def make_studio_floor_bg(W: int, H: int, ground_y: float, scroll_x: float, shado
 
 
 class ArticulatedHandRenderer:
-    """Renders the 12-layer articulated hand onto a transparent RGBA buffer at any fist-curl phase t in [0, 1)."""
+    """Fast 256x256 renderer for a 12-layer articulated hand (supports horizontal side-profile & vertical palm-up)."""
 
-    def __init__(self, hand_dir: Path):
+    def __init__(self, hand_dir: Path, work_size: int = 256):
         sk = json.loads((hand_dir / "hand_skeleton.json").read_text(encoding="utf-8"))
-        self.W, self.H = int(sk["canvas"][0]), int(sk["canvas"][1])
-        self.thumb_on_right = bool(sk["thumb_on_right"])
+        orig_w = float(sk["canvas"][0])
+        self.s = work_size / orig_w
+        self.W = self.H = work_size
+        self.is_horiz = (sk.get("orientation") == "horizontal_right")
+        self.thumb_on_right = bool(sk.get("thumb_on_right", False))
         self.sign = 1.0 if self.thumb_on_right else -1.0
-        self.fmeta = sk["fingers"]
+
+        self.fmeta = {}
+        for k, fm in sk["fingers"].items():
+            self.fmeta[k] = {
+                "base": [fm["base"][0] * self.s, fm["base"][1] * self.s],
+                "knuckle": [fm["knuckle"][0] * self.s, fm["knuckle"][1] * self.s],
+                "tip": [fm["tip"][0] * self.s, fm["tip"][1] * self.s],
+                "angle_cw_from_up": fm["angle_cw_from_up"],
+            }
+
         self.layers = {}
         for p in sorted(hand_dir.glob("L*.png")):
             name = p.stem[4:]
+            im = Image.open(p).convert("RGBA")
             if name == "Palm_Wrist":
-                arr, cuff_y = strip_green_cuff_from_palm(Image.open(p))
-                self.layers[name] = arr
-                self.wrist_anchor = (float(sk["wrist_pivot"][0]), cuff_y - 6.0)
+                arr_full, cuff_pos = strip_green_cuff_from_palm(im, is_horizontal=self.is_horiz)
+                im_clean = Image.fromarray(np.clip(arr_full, 0, 255).astype(np.uint8), "RGBA").resize((work_size, work_size), Image.LANCZOS)
+                self.layers[name] = np.array(im_clean, dtype=np.float32)
+                if self.is_horiz:
+                    self.wrist_anchor = ((cuff_pos + 6.0) * self.s, float(sk["wrist_pivot"][1]) * self.s)
+                else:
+                    self.wrist_anchor = (float(sk["wrist_pivot"][0]) * self.s, (cuff_pos - 6.0) * self.s)
             else:
-                self.layers[name] = np.array(Image.open(p).convert("RGBA"), dtype=np.float32)
+                self.layers[name] = np.array(im.resize((work_size, work_size), Image.LANCZOS), dtype=np.float32)
 
         self.timings = {
             "Pinky":  (0.10, 0.34, 0.66, 0.88),
@@ -238,70 +259,110 @@ class ArticulatedHandRenderer:
             "Index":  (0.19, 0.43, 0.57, 0.79),
             "Thumb":  (0.28, 0.48, 0.53, 0.70),
         }
-        self.inward_dx = {"Pinky": +30.0 * self.sign, "Ring": +14.0 * self.sign, "Middle": +2.0 * self.sign, "Index": -12.0 * self.sign}
-        self.settle_dy = {"Pinky": -16.0, "Ring": +6.0, "Middle": +14.0, "Index": +8.0}
 
     def render_rgba(self, t_fist: float) -> np.ndarray:
-        W, H = self.W, self.H
+        W, H, s = self.W, self.H, self.s
         curls = {k: digit_curl_env(t_fist, *self.timings[k]) for k in self.timings}
         avg_c = 0.25 * (curls["Index"] + curls["Middle"] + curls["Ring"] + curls["Pinky"])
 
         buf = np.zeros((H, W, 4), dtype=np.float32)
-        palm_sx = 1.0 - 0.045 * avg_c
-        palm_sy = 1.0 - 0.025 * avg_c
+        palm_sx = 1.0 - (0.04 * avg_c if self.is_horiz else 0.045 * avg_c)
+        palm_sy = 1.0 - (0.05 * avg_c if self.is_horiz else 0.025 * avg_c)
         M_palm = mat_pivot(*self.wrist_anchor, sx=palm_sx, sy=palm_sy)
         alpha_over_rgba(buf, warp_rgba_affine(self.layers["Palm_Wrist"], M_palm, (W, H)))
 
+        if self.is_horiz:
+            # Horizontal right-pointing side-profile hand: fingers point along +X (ang ~ 90 deg CW from UP)
+            # Curling pulls fingers tightly inward along -X and packs Y cleanly together into a compact side fist!
+            inward_dy = {"Index": +10.0 * s, "Middle": +2.0 * s, "Ring": -8.0 * s, "Pinky": -20.0 * s}
+            settle_dx = {"Index": -10.0 * s, "Middle": -14.0 * s, "Ring": -10.0 * s, "Pinky": +2.0 * s}
+            for fname in ["Pinky", "Ring", "Middle", "Index"]:
+                c = curls[fname]
+                fm = self.fmeta[fname]
+                base, knuckle, ang = fm["base"], fm["knuckle"], fm["angle_cw_from_up"]
+                # Align finger to local -Y (pointing UP) via -ang, apply axial curl, rotate back!
+                adduct_deg = (90.0 - ang) * 0.85 * smoothstep(0.0, 0.75, c)
+                tx = settle_dx[fname] * smoothstep(0.0, 0.85, c)
+                ty = inward_dy[fname] * smoothstep(0.0, 0.85, c)
+                prox_sy = 1.0 - 0.58 * smoothstep(0.0, 0.85, c)
+                M_to_local = mat_rotate_deg(-ang) @ mat_translate(-base[0], -base[1])
+                M_prox = (
+                    M_palm
+                    @ mat_translate(base[0] + tx, base[1] + ty)
+                    @ mat_rotate_deg(ang + adduct_deg)
+                    @ mat_scale(1.0 + 0.05 * c, prox_sy)
+                    @ M_to_local
+                )
+                kn_live = apply_pt(M_prox, knuckle)
+                theta_fold = math.pi * 0.88 * smoothstep(0.05, 1.0, c)
+                cos_f = math.cos(theta_fold)
+                dist_sy = (0.22 if cos_f >= 0 else -0.22) if abs(cos_f) < 0.22 else cos_f * (0.95 if cos_f > 0 else 0.86)
+                kn_tx = -12.0 * s * smoothstep(0.45, 1.0, c)
+
+                M_dist_local = mat_rotate_deg(-ang) @ mat_translate(-knuckle[0], -knuckle[1])
+                M_dist = (
+                    mat_translate(kn_live[0] + kn_tx, kn_live[1])
+                    @ mat_rotate_deg(ang + adduct_deg)
+                    @ mat_scale((1.0 + 0.06 * smoothstep(0.35, 1.0, c)) * palm_sx, dist_sy * palm_sy)
+                    @ M_dist_local
+                )
+                alpha_over_rgba(buf, warp_rgba_affine(self.layers[f"{fname}_Prox"], M_prox, (W, H)), shade=0.95 if c >= 0.45 else 1.0)
+                alpha_over_rgba(buf, warp_rgba_affine(self.layers[f"{fname}_Dist"], M_dist, (W, H)), shade=1.0 - 0.12 * smoothstep(0.4, 1.0, c))
+
+            # Thumb on TOP sweeps CLOCKWISE (+deg downward) across the front of curled Index & Middle fingers!
+            ct = curls["Thumb"]
+            tm = self.fmeta["Thumb"]
+            t_base, t_kn, t_ang = tm["base"], tm["knuckle"], tm["angle_cw_from_up"]
+            t_cmc_rot = +96.0 * smoothstep(0.0, 1.0, ct)
+            t_tx = +14.0 * s * smoothstep(0.0, 1.0, ct)
+            t_ty = +14.0 * s * smoothstep(0.0, 1.0, ct)
+            M_t_local = mat_rotate_deg(-t_ang) @ mat_translate(-t_base[0], -t_base[1])
+            M_t_prox = (
+                M_palm
+                @ mat_translate(t_base[0] + t_tx, t_base[1] + t_ty)
+                @ mat_rotate_deg(t_ang + t_cmc_rot)
+                @ mat_scale(1.0, 1.0 - 0.10 * ct)
+                @ M_t_local
+            )
+            M_t_dist = M_t_prox @ mat_pivot(*t_kn, deg=+30.0 * smoothstep(0.15, 1.0, ct))
+            alpha_over_rgba(buf, warp_rgba_affine(self.layers["Thumb_Prox"], M_t_prox, (W, H)))
+            alpha_over_rgba(buf, warp_rgba_affine(self.layers["Thumb_Dist"], M_t_dist, (W, H)))
+            return buf
+
+        # Vertical palm-up fallback
+        inward_dx = {"Pinky": +30.0 * s * self.sign, "Ring": +14.0 * s * self.sign, "Middle": +2.0 * s * self.sign, "Index": -12.0 * s * self.sign}
+        settle_dy = {"Pinky": -16.0 * s, "Ring": +6.0 * s, "Middle": +14.0 * s, "Index": +8.0 * s}
         for fname in ["Pinky", "Ring", "Middle", "Index"]:
             c = curls[fname]
             fm = self.fmeta[fname]
             base, knuckle, ang = fm["base"], fm["knuckle"], fm["angle_cw_from_up"]
             adduct_deg = -ang * 0.88 * smoothstep(0.0, 0.75, c)
-            tx = self.inward_dx[fname] * smoothstep(0.0, 0.85, c)
-            ty = self.settle_dy[fname] * smoothstep(0.0, 0.85, c)
-            prox_sy = 1.0 - 0.56 * smoothstep(0.0, 0.85, c)
-            prox_sx = 1.0 + 0.04 * c
-
             M_to_local = mat_rotate_deg(-ang) @ mat_translate(-base[0], -base[1])
             M_prox = (
                 M_palm
-                @ mat_translate(base[0] + tx, base[1] + ty)
+                @ mat_translate(base[0] + inward_dx[fname] * smoothstep(0.0, 0.85, c), base[1] + settle_dy[fname] * smoothstep(0.0, 0.85, c))
                 @ mat_rotate_deg(ang + adduct_deg)
-                @ mat_scale(prox_sx, prox_sy)
+                @ mat_scale(1.0 + 0.04 * c, 1.0 - 0.56 * smoothstep(0.0, 0.85, c))
                 @ M_to_local
             )
             kn_live = apply_pt(M_prox, knuckle)
             theta_fold = math.pi * 0.86 * smoothstep(0.05, 1.0, c)
             cos_f = math.cos(theta_fold)
             dist_sy = (0.22 if cos_f >= 0 else -0.22) if abs(cos_f) < 0.22 else cos_f * (0.95 if cos_f > 0 else 0.90)
-            dist_sx = 1.0 + 0.06 * smoothstep(0.35, 1.0, c)
-            kn_ty = +14.0 * smoothstep(0.45, 1.0, c)
-
             M_dist_local = mat_rotate_deg(-ang) @ mat_translate(-knuckle[0], -knuckle[1])
             M_dist = (
-                mat_translate(kn_live[0], kn_live[1] + kn_ty)
+                mat_translate(kn_live[0], kn_live[1] + 14.0 * s * smoothstep(0.45, 1.0, c))
                 @ mat_rotate_deg(ang + adduct_deg)
-                @ mat_scale(dist_sx * palm_sx, dist_sy * palm_sy)
+                @ mat_scale((1.0 + 0.06 * smoothstep(0.35, 1.0, c)) * palm_sx, dist_sy * palm_sy)
                 @ M_dist_local
             )
             alpha_over_rgba(buf, warp_rgba_affine(self.layers[f"{fname}_Prox"], M_prox, (W, H)), shade=0.95 if c >= 0.45 else 1.0)
             alpha_over_rgba(buf, warp_rgba_affine(self.layers[f"{fname}_Dist"], M_dist, (W, H)), shade=1.0 - 0.10 * smoothstep(0.4, 1.0, c))
-
-        # Thumb locks IN FRONT of the curled fingers!
         ct = curls["Thumb"]
         tm = self.fmeta["Thumb"]
         t_base, t_kn, t_ang = tm["base"], tm["knuckle"], tm["angle_cw_from_up"]
-        t_cmc_rot = -102.0 * self.sign * smoothstep(0.0, 1.0, ct)
-        t_tx = -14.0 * self.sign * smoothstep(0.0, 1.0, ct)
-        t_ty = -14.0 * smoothstep(0.0, 1.0, ct)
         M_t_local = mat_rotate_deg(-t_ang) @ mat_translate(-t_base[0], -t_base[1])
-        M_t_prox = (
-            M_palm
-            @ mat_translate(t_base[0] + t_tx, t_base[1] + t_ty)
-            @ mat_rotate_deg(t_ang + t_cmc_rot)
-            @ mat_scale(1.0, 1.0 - 0.10 * ct)
-            @ M_t_local
-        )
+        M_t_prox = M_palm @ mat_translate(t_base[0] - 14.0 * s * self.sign * ct, t_base[1] - 14.0 * s * ct) @ mat_rotate_deg(t_ang - 102.0 * self.sign * ct) @ mat_scale(1.0, 1.0 - 0.10 * ct) @ M_t_local
         M_t_dist = M_t_prox @ mat_pivot(*t_kn, deg=-32.0 * self.sign * smoothstep(0.15, 1.0, ct))
         alpha_over_rgba(buf, warp_rgba_affine(self.layers["Thumb_Prox"], M_t_prox, (W, H)))
         alpha_over_rgba(buf, warp_rgba_affine(self.layers["Thumb_Dist"], M_t_dist, (W, H)))
@@ -312,7 +373,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Unified walk + mouth phonemes + articulated fist animation.")
     p.add_argument("--body-dir", type=Path, default=Path(r"F:\ComfyUI-MingImage\output\spiky_man_side_rig"))
     p.add_argument("--mouth-dir", type=Path, default=Path(r"F:\ComfyUI-MingImage\output\spiky_man_mouth_rig"))
-    p.add_argument("--hand-dir", type=Path, default=Path(r"F:\ComfyUI-MingImage\output\spiky_man_hand_rig"))
+    p.add_argument("--hand-dir", type=Path, default=Path(r"F:\ComfyUI-MingImage\output\spiky_man_side_hand_rig"))
     p.add_argument("--out-dir", type=Path, default=Path(r"F:\ComfyUI-MingImage\output\spiky_man_side_rig\animations"))
     p.add_argument("--cycles", type=int, default=2, help="Number of full walk strides in the loop")
     p.add_argument("--fps", type=int, default=30)
@@ -372,10 +433,11 @@ def main() -> int:
         @ mat_translate(-v_cx, -v_top)
     )
 
-    # Load 12-layer articulated hand renderer!
-    hand_renderer = ArticulatedHandRenderer(args.hand_dir)
-    # Scale hand cleanly to match body forearm wrist (slightly generous ~0.155 so individual fingers & clenched fist read unmistakably!)
-    hand_scale = 0.155
+    # Load 12-layer articulated side-profile hand renderer (fast 256x256 work buffer)!
+    hand_renderer = ArticulatedHandRenderer(args.hand_dir, work_size=256)
+    # Exact anatomical side-profile scale on 256x256 buffer (skin length ~174px -> ~44px, slim side profile ~20px!)
+    hand_sx = 0.255 if hand_renderer.is_horiz else 0.155
+    hand_sy = 0.185 if hand_renderer.is_horiz else 0.155
 
     def render_at(phi_global: float, total_cycles: int) -> np.ndarray:
         phi = phi_global % 1.0
@@ -481,21 +543,21 @@ def main() -> int:
         hand_rgba_near = hand_renderer.render_rgba(t_fist)
         hand_rgba_far = hand_renderer.render_rgba((t_fist + 0.12) % 1.0)
 
-        # Mount articulated hand onto live forearm wrist (aligned along forearm direction; hand local -Y = UP => rotate 180 + farm_rest_angle)
+        # Mount slim side-profile articulated hand onto live forearm wrist
         wx_h, wy_h = hand_renderer.wrist_anchor
+        base_rot_offset = 90.0 if hand_renderer.is_horiz else 180.0
         M_hand_near_local = (
             mat_translate(*piv["wr_near"])
-            @ mat_rotate_deg(180.0 + rest["farm_near"] + wr_n_delta)
-            @ mat_scale(hand_scale, hand_scale)
+            @ mat_rotate_deg(base_rot_offset + rest["farm_near"] + wr_n_delta)
+            @ mat_scale(hand_sx, hand_sy)
             @ mat_translate(-wx_h, -wy_h)
         )
         M_hand_near = M["fa_n"] @ M_hand_near_local
 
-        # Far hand horizontally mirrored so thumb faces naturally inward
         M_hand_far_local = (
             mat_translate(*piv["wr_far"])
-            @ mat_rotate_deg(180.0 + rest["farm_far"] + wr_f_delta)
-            @ mat_scale(-hand_scale * 0.94, hand_scale * 0.94)
+            @ mat_rotate_deg(base_rot_offset + rest["farm_far"] + wr_f_delta)
+            @ mat_scale(hand_sx * 0.94, hand_sy * 0.94)
             @ mat_translate(-wx_h, -wy_h)
         )
         M_hand_far = M["fa_f"] @ M_hand_far_local

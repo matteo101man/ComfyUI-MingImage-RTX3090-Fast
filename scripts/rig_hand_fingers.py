@@ -72,61 +72,62 @@ def make_disk(radius: int) -> np.ndarray:
 
 def extract_palm_and_five_fingers(rgba: np.ndarray):
     """Find the exact palm core radius via distance transform and binary-opening search
-    that cleanly yields 5 disconnected finger islands."""
+    that cleanly yields 5 disconnected finger islands (works for both vertical palm-up
+    and horizontal right-pointing side-profile hands)."""
     H, W = rgba.shape[:2]
     hand_mask = rgba[..., 3] > 30
     dist_map = ndimage.distance_transform_edt(hand_mask)
     r_max = float(dist_map.max())
     palm_peak_y, palm_peak_x = np.unravel_index(int(np.argmax(dist_map)), dist_map.shape)
 
-    best_r = int(round(r_max * 0.42))
+    # Detect orientation from green cuff position (left cuff -> horizontal right-pointing; bottom cuff -> vertical up)
+    r_ch, g_ch, b_ch = rgba[..., 0].astype(np.int32), rgba[..., 1].astype(np.int32), rgba[..., 2].astype(np.int32)
+    cuff_mask = hand_mask & (g_ch > r_ch + 8) & (g_ch > b_ch + 4) & (g_ch < 135)
+    is_horizontal = False
+    if cuff_mask.any():
+        cys, cxs = np.where(cuff_mask)
+        if abs(float(cxs.mean()) - float(palm_peak_x)) > abs(float(cys.mean()) - float(palm_peak_y)):
+            is_horizontal = True
+
     best_palm = None
     best_islands = None
 
-    # Sweep opening radius from 30% to 65% of palm inscribed radius to find the cleanest 5-finger split
-    for frac in np.linspace(0.32, 0.62, 31):
+    for frac in np.linspace(0.28, 0.65, 38):
         r = max(6, int(round(r_max * frac)))
         opened = ndimage.binary_opening(hand_mask, structure=make_disk(r))
-        # Keep only the main connected component containing the palm peak
         lbl_p, _ = ndimage.label(opened)
         palm_lbl = lbl_p[palm_peak_y, palm_peak_x]
         if palm_lbl == 0:
             continue
         palm_core = (lbl_p == palm_lbl)
-        # Slightly dilate palm_core by 2px so thin outline slivers don't create tiny islands
         fingers_mask = hand_mask & (~palm_core)
         lbl_f, n_f = ndimage.label(fingers_mask)
         islands = []
         for idx in range(1, n_f + 1):
             m_i = (lbl_f == idx)
             area = int(m_i.sum())
-            if area >= 350:
+            if area >= 320:
                 ys, xs = np.where(m_i)
-                # Reject anything strictly below the wrist (cuff corner)
-                if float(ys.mean()) < float(palm_peak_y) + r_max * 0.65:
-                    islands.append((area, float(xs.mean()), float(ys.mean()), m_i))
+                cx_i, cy_i = float(xs.mean()), float(ys.mean())
+                if is_horizontal:
+                    # Reject wrist/cuff bits strictly to the left of palm peak
+                    if cx_i > float(palm_peak_x) - r_max * 0.25:
+                        islands.append((area, cx_i, cy_i, m_i))
+                else:
+                    if cy_i < float(palm_peak_y) + r_max * 0.65:
+                        islands.append((area, cx_i, cy_i, m_i))
         if len(islands) == 5:
-            best_r = r
             best_palm = palm_core
             best_islands = islands
             break
 
     if best_islands is None:
-        raise RuntimeError(f"Could not isolate 5 splayed fingers from hand silhouette (r_max={r_max:.1f}).")
+        raise RuntimeError(f"Could not isolate 5 fingers from hand silhouette (r_max={r_max:.1f}, horiz={is_horizontal}).")
 
-    # Sort the 5 finger islands left-to-right by X centroid
-    best_islands.sort(key=lambda it: it[1])
-    # Auto-detect thumb side: thumb sits distinctly lower on the palm (larger Y centroid)
-    thumb_on_right = best_islands[-1][2] > best_islands[0][2]
-    if thumb_on_right:
-        ordered = [
-            ("Thumb",  best_islands[4][3]),
-            ("Index",  best_islands[3][3]),
-            ("Middle", best_islands[2][3]),
-            ("Ring",   best_islands[1][3]),
-            ("Pinky",  best_islands[0][3]),
-        ]
-    else:
+    if is_horizontal:
+        # Sort top-to-bottom by Y centroid: Thumb (top), Index, Middle, Ring, Pinky (bottom)
+        best_islands.sort(key=lambda it: it[2])
+        thumb_on_top = best_islands[0][1] < best_islands[-1][1] or True
         ordered = [
             ("Thumb",  best_islands[0][3]),
             ("Index",  best_islands[1][3]),
@@ -134,8 +135,28 @@ def extract_palm_and_five_fingers(rgba: np.ndarray):
             ("Ring",   best_islands[3][3]),
             ("Pinky",  best_islands[4][3]),
         ]
+        thumb_on_right = False
+    else:
+        best_islands.sort(key=lambda it: it[1])
+        thumb_on_right = best_islands[-1][2] > best_islands[0][2]
+        if thumb_on_right:
+            ordered = [
+                ("Thumb",  best_islands[4][3]),
+                ("Index",  best_islands[3][3]),
+                ("Middle", best_islands[2][3]),
+                ("Ring",   best_islands[1][3]),
+                ("Pinky",  best_islands[0][3]),
+            ]
+        else:
+            ordered = [
+                ("Thumb",  best_islands[0][3]),
+                ("Index",  best_islands[1][3]),
+                ("Middle", best_islands[2][3]),
+                ("Ring",   best_islands[3][3]),
+                ("Pinky",  best_islands[4][3]),
+            ]
 
-    return best_palm, ordered, (float(palm_peak_x), float(palm_peak_y)), r_max, thumb_on_right
+    return best_palm, ordered, (float(palm_peak_x), float(palm_peak_y)), r_max, thumb_on_right, is_horizontal
 
 
 def split_finger_with_caps(
@@ -238,18 +259,22 @@ def main() -> int:
 
     src_sq = pad_to_square_white(Image.open(args.image), size=W)
     rgba = flood_remove_white_bg(src_sq)
-    palm_mask, ordered_digits, palm_center, r_max, thumb_on_right = extract_palm_and_five_fingers(rgba)
+    palm_mask, ordered_digits, palm_center, r_max, thumb_on_right, is_horizontal = extract_palm_and_five_fingers(rgba)
 
     # Clean Palm_Wrist layer: palm core + crisp dark outline along the cut knuckle rim so palm stays finished when fingers curl
     hand_mask = rgba[..., 3] > 30
     palm_clean_mask = palm_mask.copy()
-    # Keep entire wrist/cuff below the palm peak intact
     yy, xx = np.indices((H, W), dtype=np.float32)
-    palm_clean_mask |= (hand_mask & (yy >= palm_center[1] + r_max * 0.35))
+    if is_horizontal:
+        palm_clean_mask |= (hand_mask & (xx <= palm_center[0] - r_max * 0.25))
+    else:
+        palm_clean_mask |= (hand_mask & (yy >= palm_center[1] + r_max * 0.35))
     palm_arr = rgba.copy()
     palm_arr[~palm_clean_mask] = 0
-    # Add a subtle 2px dark contour along the freshly cut knuckle rim of Palm_Wrist
-    cut_edge = palm_clean_mask & (~ndimage.binary_erosion(palm_clean_mask, iterations=2)) & (yy < palm_center[1])
+    if is_horizontal:
+        cut_edge = palm_clean_mask & (~ndimage.binary_erosion(palm_clean_mask, iterations=2)) & (xx > palm_center[0])
+    else:
+        cut_edge = palm_clean_mask & (~ndimage.binary_erosion(palm_clean_mask, iterations=2)) & (yy < palm_center[1])
     palm_arr[cut_edge, :3] = (palm_arr[cut_edge, :3].astype(np.float32) * 0.25).astype(np.uint8)
     palm_im = Image.fromarray(palm_arr, "RGBA")
 
@@ -266,11 +291,12 @@ def main() -> int:
     bg_im = Image.new("RGBA", (W, H), (255, 255, 255, 255))
     final_layers.append(("Background", bg_im))
 
-    # Wrist pivot
     pys, pxs = np.where(palm_clean_mask)
-    wrist_pivot = [round(float(pxs.mean()), 2), round(float(pys.max()) - 22.0, 2)]
+    if is_horizontal:
+        wrist_pivot = [round(float(pxs.min()) + 22.0, 2), round(float(pys.mean()), 2)]
+    else:
+        wrist_pivot = [round(float(pxs.mean()), 2), round(float(pys.max()) - 22.0, 2)]
 
-    # Clear old files
     for old in out_dir.glob("L*.png"):
         old.unlink()
     for old in out_dir.glob("*.psd"):
@@ -279,6 +305,7 @@ def main() -> int:
     _, psd_out = rcd.export_cutout_rig_package(final_layers, out_dir, f"{stem}_hand", white_key=False)
     skeleton = {
         "canvas": [W, H],
+        "orientation": "horizontal_right" if is_horizontal else "vertical_up",
         "thumb_on_right": thumb_on_right,
         "palm_center": [round(palm_center[0], 2), round(palm_center[1], 2)],
         "palm_radius": round(r_max, 2),
