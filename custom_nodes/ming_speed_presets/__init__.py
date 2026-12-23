@@ -1,15 +1,19 @@
 """
 Ming-Image Speed Presets for ComfyUI (Pure BF16, Zero INT8 Attention).
 
-Provides three user-friendly presets on top of the permanent bit-exact lossless
+Provides four user-friendly presets on top of the permanent bit-exact lossless
 Ming-Image-0.2-Design-Layer optimizations:
 
-  1. Exact (Lossless)      -- Bit-exact (PSNR = inf, SSIM = 1.0). No approximation.
-  2. Balanced Fast (~1.5x) -- Pure BF16 FBCache + FasterCache + late CFG=1.0
-                              (49.15 dB PSNR, 0.99994 SSIM, 15 full passes + 4 cached).
-  3. Turbo Fast (~2x)      -- Pure BF16 FBCache + FasterCache + late CFG=1.0 with
-                              exact early steps 0-1 and full 30-layer final polish
-                              (45.82 dB PSNR, 0.99987 SSIM, 11 full passes + 4 cached).
+  1. Exact (Lossless)             -- Bit-exact (PSNR = inf, SSIM = 1.0). No approximation.
+  2. Balanced Fast (~1.5x)        -- Pure BF16 FBCache + FasterCache + late CFG=1.0
+                                     (49.15 dB PSNR, 0.99994 SSIM, 15 full passes + 4 cached).
+  3. Turbo Fast (~2x)             -- Pure BF16 FBCache + FasterCache + late CFG=1.0 with
+                                     exact early steps 0-1 and full 30-layer final polish
+                                     (45.82 dB PSNR, 0.99987 SSIM, 11 full passes + 4 cached).
+  4. Ultra Fast TaylorSeer (~3.7x)-- Pure BF16 damped 1st-order TaylorSeer-Lite (alpha=0.20)
+                                     + FasterCache + late CFG=1.0 (18.41s vs 68.5s exact /
+                                     74.2s stock, 41.12 dB PSNR, 0.99963 SSIM, 8 full + 6
+                                     forecasted passes, +1.13 dB over 0th-order FBCache).
 
 All presets use standard BF16 cuDNN SDPA and reduce total GPU compute rather than
 invoking high-current INT8 Tensor Core attention kernels.
@@ -27,11 +31,13 @@ import comfy.samplers as cs
 PRESET_EXACT = "Exact (Lossless)"
 PRESET_BALANCED = "Balanced Fast (~1.5x)"
 PRESET_TURBO = "Turbo Fast (~2x)"
+PRESET_ULTRA_TAYLOR = "Ultra Fast TaylorSeer (~3.7x)"
 
 PRESET_CHOICES = [
     PRESET_EXACT,
     PRESET_BALANCED,
     PRESET_TURBO,
+    PRESET_ULTRA_TAYLOR,
 ]
 
 PRESET_ALIASES = {
@@ -40,7 +46,9 @@ PRESET_ALIASES = {
     "balanced": PRESET_BALANCED,
     "fast": PRESET_BALANCED,
     "turbo": PRESET_TURBO,
-    "ultra": PRESET_TURBO,
+    "ultra": PRESET_ULTRA_TAYLOR,
+    "taylor": PRESET_ULTRA_TAYLOR,
+    "taylorseer": PRESET_ULTRA_TAYLOR,
 }
 
 # Verified 12-step pure-BF16 schedules (RTX 3090, Ming-Image-0.2-Design-Layer)
@@ -51,6 +59,10 @@ _PRESET_CONFIGS = {
         "fbcache_thresh": 0.14,
         "fbcache_start": 3,
         "fbcache_end": 10,
+        "max_consec_skips": 1,
+        "taylor_order": 0,
+        "taylor_alpha": 0.0,
+        "force_skip_cond_steps": set(),
     },
     PRESET_TURBO: {
         "fastercache_steps": {2, 3, 5, 6, 7},
@@ -58,6 +70,21 @@ _PRESET_CONFIGS = {
         "fbcache_thresh": 0.14,
         "fbcache_start": 3,
         "fbcache_end": 10,
+        "max_consec_skips": 1,
+        "taylor_order": 0,
+        "taylor_alpha": 0.0,
+        "force_skip_cond_steps": set(),
+    },
+    PRESET_ULTRA_TAYLOR: {
+        "fastercache_steps": {2, 3, 4, 5, 6, 7},
+        "cfg1_steps": {8, 9, 10, 11},
+        "fbcache_thresh": 0.25,
+        "fbcache_start": 3,
+        "fbcache_end": 10,
+        "max_consec_skips": 2,
+        "taylor_order": 1,
+        "taylor_alpha": 0.20,
+        "force_skip_cond_steps": {3, 4, 6, 7, 9, 10},
     },
 }
 
@@ -72,7 +99,7 @@ def normalize_preset_name(preset: str) -> str:
 
 
 def apply_ming_speed_preset(model, preset: str):
-    """Clone `model` and attach pure-BF16 FBCache + FasterCache + late CFG=1.0 hooks."""
+    """Clone `model` and attach pure-BF16 FBCache / TaylorSeer-Lite + FasterCache + late CFG=1.0 hooks."""
     canonical = normalize_preset_name(preset)
     if canonical == PRESET_EXACT:
         return model
@@ -83,6 +110,10 @@ def apply_ming_speed_preset(model, preset: str):
     fb_thresh = cfg["fbcache_thresh"]
     fb_start = cfg["fbcache_start"]
     fb_end = cfg["fbcache_end"]
+    max_consec_skips = cfg["max_consec_skips"]
+    taylor_order = cfg["taylor_order"]
+    taylor_alpha = cfg["taylor_alpha"]
+    force_skip_cond = cfg["force_skip_cond_steps"]
 
     m_patch = model.clone()
 
@@ -94,7 +125,9 @@ def apply_ming_speed_preset(model, preset: str):
         "prev_delta": None,
         "fb_prev_r0": None,
         "fb_prev_rem": None,
-        "fb_last_skipped": False,
+        "fb_last_t": None,
+        "fb_d1": None,
+        "fb_consec_skips": 0,
         "fb_cond_idx": 0,
     }
 
@@ -103,7 +136,9 @@ def apply_ming_speed_preset(model, preset: str):
         run_state["prev_delta"] = None
         run_state["fb_prev_r0"] = None
         run_state["fb_prev_rem"] = None
-        run_state["fb_last_skipped"] = False
+        run_state["fb_last_t"] = None
+        run_state["fb_d1"] = None
+        run_state["fb_consec_skips"] = 0
         run_state["fb_cond_idx"] = 0
 
     def sampler_calc_cond_batch(args):
@@ -156,6 +191,7 @@ def apply_ming_speed_preset(model, preset: str):
         direct_context = kwargs.get("direct_context", None)
         ref_frames = kwargs.get("ref_frames", [])
 
+        curr_t = float(timesteps[0].item()) if hasattr(timesteps, "numel") and timesteps.numel() > 0 else float(timesteps)
         t = 1.0 - timesteps
         frames = x.shape[2] if x.ndim == 5 else None
         h, w = x.shape[-2], x.shape[-1]
@@ -211,22 +247,29 @@ def apply_ming_speed_preset(model, preset: str):
             and run_state["fb_prev_rem"] is not None
             and run_state["fb_prev_r0"].shape == r0.shape
             and (fb_start <= cidx <= fb_end)
-            and (not run_state["fb_last_skipped"])
+            and (run_state["fb_consec_skips"] < max_consec_skips)
         ):
-            num = (r0 - run_state["fb_prev_r0"]).abs().mean().item()
-            den = run_state["fb_prev_r0"].abs().mean().item() + 1e-8
-            if (num / den) < fb_thresh:
+            if cidx in force_skip_cond:
                 can_hit = True
+            else:
+                num = (r0 - run_state["fb_prev_r0"]).abs().mean().item()
+                den = run_state["fb_prev_r0"].abs().mean().item() + 1e-8
+                if (num / den) < fb_thresh:
+                    can_hit = True
 
         if can_hit:
-            run_state["fb_last_skipped"] = True
-            img_out = post_l0_target + run_state["fb_prev_rem"]
+            run_state["fb_consec_skips"] += 1
+            pred_rem = run_state["fb_prev_rem"]
+            if taylor_order >= 1 and taylor_alpha > 0.0 and run_state["fb_d1"] is not None and run_state["fb_last_t"] is not None:
+                dt = curr_t - run_state["fb_last_t"]
+                pred_rem = pred_rem + (taylor_alpha * dt) * run_state["fb_d1"]
+            img_out = post_l0_target + pred_rem
             del post_l0_target, r0, img
             img_out = self_m.final_layer(img_out, adaln_input, timestep_zero_index=None)
             img_out = self_m.unpatchify(img_out, img_size, [0] * len(cap_size), return_tensor=x_is_tensor, frames=frames)[..., :h, :w]
             return -img_out
 
-        run_state["fb_last_skipped"] = False
+        run_state["fb_consec_skips"] = 0
         num_layers = len(self_m.layers)
         for i in range(1, num_layers - 1):
             transformer_options["block_index"] = i
@@ -242,8 +285,15 @@ def apply_ming_speed_preset(model, preset: str):
         )
         del img
 
+        new_rem = (img_target - post_l0_target).detach()
+        if taylor_order >= 1 and run_state["fb_prev_rem"] is not None and run_state["fb_last_t"] is not None:
+            dt = curr_t - run_state["fb_last_t"]
+            if abs(dt) > 1e-6:
+                run_state["fb_d1"] = ((new_rem - run_state["fb_prev_rem"]) / dt).detach()
+
         run_state["fb_prev_r0"] = r0.detach()
-        run_state["fb_prev_rem"] = (img_target - post_l0_target).detach()
+        run_state["fb_prev_rem"] = new_rem
+        run_state["fb_last_t"] = curr_t
         del post_l0_target
 
         img_out = self_m.final_layer(img_target, adaln_input, timestep_zero_index=None)

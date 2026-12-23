@@ -211,7 +211,7 @@ def main() -> int:
     p.add_argument("image", type=Path)
     p.add_argument("--size", type=int, default=512)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--speed", choices=["exact", "balanced", "turbo"], default="turbo")
+    p.add_argument("--speed", choices=["exact", "balanced", "turbo", "ultra"], default="turbo")
     p.add_argument("--output-dir", type=Path, required=True)
     args = p.parse_args()
 

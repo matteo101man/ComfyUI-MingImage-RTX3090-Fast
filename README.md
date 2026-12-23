@@ -1,10 +1,43 @@
-# ComfyUI-MingImage-RTX3090-Fast
+# ComfyUI-MingImage-RTX3090-Fast (`research/pixel-art-rigging-and-speed`)
 
-**Fast, verified, PSU-safe inference for Ming-Image-0.2-Design-Layer on a 24 GB RTX 3090.**
+**Fast, verified inference for Ming-Image-0.2-Design-Layer on a 24 GB RTX 3090 — plus Pixel-Art Generation, Cutout Rigging, and Animation Research.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Formal Proofs: Lean 4.10.0](https://img.shields.io/badge/Lean_4.10.0-34_Theorems_Verified-brightgreen.svg)](formal/MingImageRTX3090Proofs.lean)
-[![Precision: Pure BF16 SDPA](https://img.shields.io/badge/Attention-Pure_BF16_SDPA-orange.svg)](#psu-safety-and-hardware-limits)
+[![Speedup: Up to 4.42x](https://img.shields.io/badge/RTX_3090_Speedup-4.03x_BF16_%7C_4.42x_CK--INT8-orange.svg)](docs/PIXEL_ART_RIGGING_AND_SPEED_RESEARCH.md)
+
+> **Research Branch (`research/pixel-art-rigging-and-speed`):** Documents **Ultra Fast TaylorSeer (`18.41 s`, `4.03×` BF16)**, **`--use-ck-attention` INT8 attention (`16.77 s`, `4.42×`)**, our end-to-end **WWII American Soldier pixel-art generation & 1:1 Ming-Image rigging pipeline**, and a live **Kimodo 3D Mocap vs. 8-Frame Classic Pixel Walk** animation study. Read the full illustrated writeup in **[docs/PIXEL_ART_RIGGING_AND_SPEED_RESEARCH.md](docs/PIXEL_ART_RIGGING_AND_SPEED_RESEARCH.md)**.
+
+---
+
+## Research Branch Highlights: Pixel-Art Soldier & Speed Findings
+
+### 1. Speed Breakthrough: TaylorSeer-Lite + `comfy_kitchen` INT8 Attention (`--use-ck-attention`)
+
+| Configuration | Attention Backend | DiT Time (`512×512`, 12L) | Speedup vs Stock (`74.2 s`) | PSNR / SSIM vs Exact BF16 |
+| :--- | :---: | :---: | :---: | :---: |
+| `Exact (Lossless)` | BF16 SDPA | `68.50 s` | `1.08×` | `inf dB` / `1.00000` |
+| **`CK-INT8 + Exact`** | **`comfy_kitchen` INT8** | **`46.01 s`** | **`1.61×`** | `33.65 dB` / `0.99793` |
+| `Turbo Fast (~2x)` | BF16 SDPA | `32.19 s` | `2.31×` | `45.82 dB` / `0.99987` |
+| **`CK-INT8 + Turbo Fast`** | **`comfy_kitchen` INT8** | **`21.88 s`** | **`3.39×`** | `34.88 dB` / `0.99844` |
+| **`Ultra Fast TaylorSeer (~3.7x)`** | **BF16 SDPA** | **`18.41 s`** | **`4.03×`** | **`41.12 dB` / `0.99963`** |
+| **`CK-INT8 + Ultra Fast TaylorSeer`** | **`comfy_kitchen` INT8** | **`16.77 s`** | **`4.42×`** | `35.14 dB` / `0.99853` |
+
+### 2. Pixel-First WWII Soldier Pipeline (`53×118` Front 3/4 & `56×118` Side Profile)
+
+| Front 3/4 (`27 Parts`, `98.58%` Restack) | Side Profile (`22 Parts`, `99.35%` Restack) |
+| :---: | :---: |
+| ![WWII Soldier Front Layers](assets/pixel_research/soldier_front_ming_layers.png) | ![WWII Soldier Side Layers](assets/pixel_research/soldier_side_ming_layers.png) |
+
+### 3. Animation Study: Kimodo 3D Mocap + IK vs. 8-Frame Classic Pixel Walk
+
+![Kimodo vs 8-Frame Pixel Walk Comparison](assets/pixel_research/compare_kimodo_vs_pixel8_4x.gif)
+
+| Front 3/4 Burst Fire | Side Profile Burst Fire |
+| :---: | :---: |
+| ![Front Burst Fire](assets/pixel_research/soldier_front_fire_burst_4x.gif) | ![Side Burst Fire](assets/pixel_research/soldier_side_fire_burst_4x.gif) |
+
+👉 **Full step-by-step methodology, debug grids, parts audits, failure-mode analysis, and reproducible benchmarks:** [docs/PIXEL_ART_RIGGING_AND_SPEED_RESEARCH.md](docs/PIXEL_ART_RIGGING_AND_SPEED_RESEARCH.md)
 
 ---
 
@@ -70,15 +103,16 @@ The table below compares the official online repository, stock ComfyUI with quan
 
 ## Speed Presets
 
-The **Ming-Image Speed Preset** node gives you three clear options.
+The **Ming-Image Speed Preset** node gives you four clear options.
 
 | Preset Name (ComfyUI UI) | CLI Flag | DiT Passes (12 Steps) | Sampling Time (512, 11L) | PSNR / SSIM vs Exact | Recommended Use |
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | **`Exact (Lossless)`** | `--speed exact` | `24` full | `~68.5 s` | `inf dB` / `1.000000` | Final bit-exact output |
 | **`Balanced Fast (~1.5x)`** | `--speed balanced` | `15` full + `4` cached | `44.55 s` | `49.15 dB` / `0.999942` | Production assets with occluded parts |
-| **`Turbo Fast (~2x)`** | `--speed turbo` | `11` full + `4` cached | `32.19 s` | `45.82 dB` / `0.999874` | Fast iteration and daily 2D rigging |
+| **`Turbo Fast (~2x)`** | `--speed turbo` | `11` full + `4` cached | `24.4–32.2 s` | `45.82 dB` / `0.999874` | Fast iteration and daily 2D rigging |
+| **`Ultra Fast TaylorSeer (~3.7x)`** | `--speed ultra` | `8` full + `6` forecasted | **`18.41 s`** | **`41.12 dB` / `0.999628`** | Rapid prototyping & fast layout previews (damped TaylorSeer-Lite, `+1.13 dB` over 0th-order FBCache) |
 
-> **NOTE:** All three presets run in pure BF16 with cuDNN SDPA. None of the presets use INT8 attention.
+> **NOTE:** All four presets run in pure BF16 with cuDNN SDPA. None of the presets use INT8 attention.
 
 ---
 

@@ -48,6 +48,7 @@ SPEED_PRESET_MAP = {
     "exact": "Exact (Lossless)",
     "balanced": "Balanced Fast (~1.5x)",
     "turbo": "Turbo Fast (~2x)",
+    "ultra": "Ultra Fast TaylorSeer (~3.7x)",
 }
 ACTIVE_SPEED_MODE = os.environ.get("MING_SPEED_MODE", "exact").strip().lower()
 if ACTIVE_SPEED_MODE not in SPEED_PRESET_MAP:
@@ -1041,9 +1042,9 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42, help="Sampling seed (default: 42)")
     parser.add_argument(
         "--speed",
-        choices=["exact", "balanced", "turbo"],
+        choices=["exact", "balanced", "turbo", "ultra"],
         default=ACTIVE_SPEED_MODE,
-        help="Speed preset: exact (Lossless, default), balanced (~1.5x, 49 dB), turbo (~2x, 46 dB)",
+        help="Speed preset: exact (Lossless, default), balanced (~1.5x, 49 dB), turbo (~2x, 46 dB), ultra (~3.7x TaylorSeer, 41 dB)",
     )
     parser.add_argument("--prompt", type=Path, help="Optional custom Stage-1 layer prompt file")
     parser.add_argument("--split-backhair-ribbons", action="store_true", help="Also run AI pass to separate back hair buns vs ribbons/tails")
